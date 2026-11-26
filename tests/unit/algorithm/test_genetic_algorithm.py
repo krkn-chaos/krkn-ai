@@ -478,6 +478,29 @@ class TestGeneticAlgorithmCoreMethods:
         assert cached.fitness_result.scores[0].normalized_score == 0.5
         assert current.fitness_result.scores[0].weighted_score == 4.0
 
+    def test_mixed_config_does_not_learn_weights_from_inactive_items(
+        self, genetic_algorithm, mock_command_run_result
+    ):
+        engine = genetic_algorithm
+        engine.config.fitness_function.items = [
+            FitnessFunctionItem(id=0, query="inactive_item_query")
+        ]
+        first = mock_command_run_result.model_copy(deep=True)
+        first.fitness_result.scores = [
+            FitnessScoreResult(id=0, fitness_score=10.0, weighted_score=10.0)
+        ]
+        second = mock_command_run_result.model_copy(deep=True)
+        second.fitness_result.scores = [
+            FitnessScoreResult(id=0, fitness_score=42.0, weighted_score=42.0)
+        ]
+        engine.seen_population = {Mock(): first, Mock(): second}
+
+        with patch("krkn_ai.algorithm.genetic.engine.learn_weights") as learn_weights:
+            engine._save_learned_weights()
+
+        learn_weights.assert_not_called()
+        assert not (Path(engine.output_dir) / "learned_weights.json").exists()
+
     def test_baseline_cancellation_stops_before_population_creation(
         self, genetic_algorithm
     ):

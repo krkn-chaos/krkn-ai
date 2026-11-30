@@ -202,3 +202,33 @@ class TestRecommendGeneticParams:
         populations = [p["population_size"] for p in profiles]
         assert populations == sorted(populations)
         assert len(set(populations)) == 3
+
+
+def test_time_scenario_target_count_uses_hostnames_when_a_node_is_down():
+    """Mirrors TimeScenario: with a node left out, only the hostname selectors of
+    the nodes that are up count"""
+
+    def cluster(c_status):
+        labels = {"os": "linux"}
+        return ClusterComponents(
+            nodes=[
+                Node(name=name, labels={**labels, "kubernetes.io/hostname": name})
+                for name in ("a", "b")
+            ]
+            + [
+                Node(
+                    name="c",
+                    labels={**labels, "kubernetes.io/hostname": "c"},
+                    status=c_status,
+                )
+            ]
+        )
+
+    # os=linux plus one hostname selector per node
+    assert ga_sizing._time_scenario_target_count(cluster(True)) == 4
+    # Only the hostnames of a and b
+    assert ga_sizing._time_scenario_target_count(cluster(False)) == 2
+    assert (
+        ga_sizing._time_scenario_target_count(cluster(False).get_active_components())
+        == 2
+    )

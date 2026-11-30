@@ -437,6 +437,25 @@ class TestTimeScenario:
         assert scenario.label_selector.value == "os=linux"
         assert scenario.namespace.value == ""
 
+    def test_time_scenario_avoids_labels_shared_with_a_node_that_is_down(self):
+        """krkn matches the label against every node, so with a node that is down
+        only the hostname of a node that is up is safe to target"""
+        common = {"os": "linux"}
+        nodes = [
+            Node(name="up", labels={**common, "kubernetes.io/hostname": "up"}),
+            Node(
+                name="down",
+                labels={**common, "kubernetes.io/hostname": "down"},
+                status=False,
+            ),
+        ]
+        cluster = ClusterComponents(nodes=nodes).get_active_components()
+
+        for _ in range(20):
+            scenario = TimeScenario(cluster_components=cluster)
+            assert scenario.object_type.value == "node"
+            assert scenario.label_selector.value == "kubernetes.io/hostname=up"
+
     def test_time_scenario_raises_error_when_no_pods_or_node_labels(self):
         """Test that TimeScenario raises a clear error when there is nothing to target"""
         cluster = ClusterComponents(nodes=[Node(name="test-node", labels={})])

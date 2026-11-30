@@ -1,6 +1,7 @@
 from collections import defaultdict
 from typing import Callable, Dict, List, Optional, Tuple
 
+from krkn_ai.cluster.node_selector import node_label_choices
 from krkn_ai.constants import POPULATION_INJECTION_RATE
 from krkn_ai.models.cluster_components import ClusterComponents
 from krkn_ai.models.config import ConfigFile, FitnessFunction, ScenarioConfig
@@ -76,12 +77,7 @@ def _node_target_count(components: ClusterComponents) -> int:
 
 def _time_scenario_target_count(components: ClusterComponents) -> int:
     """Count namespace-scoped pod selectors and cluster-wide node selectors."""
-    node_branch = set()
-    for node in components.nodes:
-        for key, value in node.labels.items():
-            node_branch.add(f"{key}={value}")
-
-    return len(_pod_label_targets(components)) + len(node_branch)
+    return len(_pod_label_targets(components)) + len(node_label_choices(components))
 
 
 def _network_scenario_target_count(components: ClusterComponents) -> int:

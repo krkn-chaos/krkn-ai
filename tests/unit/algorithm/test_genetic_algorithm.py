@@ -13,7 +13,11 @@ from pydantic import ValidationError
 
 from krkn_ai.algorithm.genetic import GeneticAlgorithm
 from krkn_ai.models.app import FitnessScoreResult
-from krkn_ai.models.config import FitnessFunctionItem, GeneticAlgorithmConfig
+from krkn_ai.models.config import (
+    FitnessFunction,
+    FitnessFunctionItem,
+    GeneticAlgorithmConfig,
+)
 from krkn_ai.models.scenario.base import ScenarioOrigin
 from krkn_ai.chaos_engines.operator_runner import OperatorInfrastructureError
 from krkn_ai.chaos_engines.cancellation import (
@@ -161,6 +165,7 @@ class TestGeneticAlgorithmCoreMethods:
     ):
         engine = genetic_algorithm
         query = FitnessFunctionItem(query="up")
+        engine.config.fitness_function.query = None
         engine.config.fitness_function.items = [query]
         mock_command_run_result.fitness_result.scores = [
             FitnessScoreResult(id=query.id, fitness_score=4.0, weighted_score=0.5)
@@ -287,6 +292,50 @@ class TestGeneticAlgorithmCoreMethods:
         assert progress["averageFitness"] == 10.0
         assert progress["fitnessFinalByScenario"] == {"0:1": True}
 
+    @pytest.mark.parametrize("mode", ["query", "item", "mixed"])
+    def test_generation_normalizes_single_query_before_ranking(
+        self, genetic_algorithm, mock_command_run_result, mock_scenario, mode
+    ):
+        engine = genetic_algorithm
+        engine.config.fitness_function = FitnessFunction(
+            query="up" if mode != "item" else None,
+            items=[FitnessFunctionItem(id=1, query="other")] if mode != "query" else [],
+            include_krkn_failure=False,
+            include_health_check_failure=False,
+            include_health_check_response_time=False,
+        )
+        engine.algo_config.generations = 1
+        engine.run_baseline = Mock()
+        engine.create_population = Mock(return_value=[mock_scenario] * 3)
+        measurements = iter(enumerate((-5.0, -0.01, 5.0), start=1))
+
+        def evaluate(_, generation_id):
+            scenario_id, raw = next(measurements)
+            result = mock_command_run_result.model_copy(deep=True)
+            result.generation_id = generation_id
+            result.scenario_id = scenario_id
+            result.fitness_result.fitness_score = raw * 100
+            result.fitness_result.scores = [
+                FitnessScoreResult(
+                    id=1 if mode == "item" else 0, fitness_score=raw, weighted_score=raw
+                )
+            ]
+            engine.save_scenario_result(result)
+            return result
+
+        engine.calculate_fitness = evaluate
+        engine.simulate()
+
+        best, middle, worst = engine.generation_results[0]
+        assert best.fitness_result.fitness_score == 100.0
+        assert best.fitness_result.scores[0].normalized_score == 1.0
+        assert 0.0 < middle.fitness_result.fitness_score < 100.0
+        assert worst.fitness_result.fitness_score == 0.0
+        artifact = Path(engine.output_dir) / "yaml/generation_0/scenario_3.yaml"
+        score = yaml.safe_load(artifact.read_text())["fitness_result"]["scores"][0]
+        assert score["query"] == ("other" if mode == "item" else "up")
+        assert score["normalized_score"] == 1.0
+
     def test_cancelled_generation_persists_raw_result_without_normalizing(
         self, genetic_algorithm, mock_command_run_result, mock_scenario
     ):
@@ -332,6 +381,7 @@ class TestGeneticAlgorithmCoreMethods:
         engine.run_baseline = Mock()
         engine.create_population = Mock(return_value=[mock_scenario])
         engine._check_and_stop = Mock(return_value=False)
+        engine.config.fitness_function.query = None
         engine.config.fitness_function.items = [FitnessFunctionItem(query="up")]
         result = mock_command_run_result.model_copy(deep=True)
         result.generation_id = 0
@@ -401,13 +451,15 @@ class TestGeneticAlgorithmCoreMethods:
         assert progress["currentGeneration"] == 1
         assert progress["fitnessFinalByScenario"] == {"0:1": True, "1:2": False}
 
+    @pytest.mark.parametrize("legacy", [False, True])
     def test_cached_member_is_written_without_old_normalized_score(
-        self, genetic_algorithm, mock_command_run_result
+        self, genetic_algorithm, mock_command_run_result, legacy
     ):
         engine = genetic_algorithm
         CANCELLATION_EVENT.clear()
-        query = FitnessFunctionItem(query="up")
-        engine.config.fitness_function.items = [query]
+        query = FitnessFunctionItem(id=0 if legacy else 1, query="up")
+        engine.config.fitness_function.query = query.query if legacy else None
+        engine.config.fitness_function.items = [] if legacy else [query]
         cached = mock_command_run_result.model_copy(deep=True)
         cached.fitness_result.scores = [
             FitnessScoreResult(

@@ -510,6 +510,43 @@ def _make_result(
 class TestNormalizeGenerationScores:
     """Tests for log + min-max normalization of Prometheus scores."""
 
+    @pytest.mark.parametrize("bad_value", ["NaN", "+Inf", "-Inf"])
+    def test_non_finite_item_is_normalized_like_a_measured_zero(
+        self, bad_value, mock_prom_client, monkeypatch
+    ):
+        monkeypatch.setenv("MOCK", "false")
+        monkeypatch.setenv("MOCK_FITNESS", "false")
+        config = FitnessFunction(
+            items=[FitnessFunctionItem(id=1, query="metric[$range$]", type="range")],
+        )
+        calc = FitnessCalculator(mock_prom_client, config)
+
+        def measure(value):
+            row = _make_result([])
+            mock_prom_client.process_prom_query_in_range.return_value = [
+                {"values": [[1000, value]]}
+            ]
+            row.fitness_result = calc.calculate_fitness_score_for_items(
+                row.start_time, row.end_time
+            )
+            return row
+
+        missing = measure(bad_value)
+        zero = measure("0")
+        low = measure("-5")
+        high = measure("5")
+
+        (score,) = missing.fitness_result.scores
+        assert score.fitness_score == score.weighted_score == 0.0
+        normalize_generation_scores(
+            [missing, zero, low, high], config.items, config.num_components
+        )
+
+        assert score.normalized_score == score.weighted_score == 0.5
+        assert missing.fitness_result == zero.fitness_result
+        assert low.fitness_result.scores[0].normalized_score == 0.0
+        assert high.fitness_result.scores[0].normalized_score == 1.0
+
     def test_equalizes_scales_across_items(self):
         """Weight 0.8 item should dominate weight 0.2 item regardless of raw scale."""
         items = [
@@ -557,15 +594,14 @@ class TestNormalizeGenerationScores:
         assert r_b.fitness_result.scores[0].normalized_score == 0.0
 
     def test_skips_misconfiguration_results(self):
-        """Results with fitness_score == -1.0 should be untouched."""
+        """Misconfigurations have no measurements and keep their sentinel."""
         items = [FitnessFunctionItem(id=1, query="q1", weight=1)]
         r_good = _make_result([(1, 50.0, 0.0)], fitness=50.0)
-        r_bad = _make_result([(1, 99.0, 0.0)], fitness=-1.0)
+        r_bad = _make_result([], fitness=-1.0)
 
         normalize_generation_scores([r_good, r_bad], items)
 
         assert r_bad.fitness_result.fitness_score == -1.0
-        assert r_bad.fitness_result.scores[0].normalized_score is None
 
     @pytest.mark.parametrize("include_failed_partner", [False, True])
     def test_single_valid_result_recomputes_bounded_fitness(

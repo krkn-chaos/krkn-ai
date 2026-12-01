@@ -112,6 +112,7 @@ class GeneticAlgorithm(BaseEngine):
 
         # Initial population (Gen 0)
         self.population = self.create_population(self.algo_config.population_size)
+        scoring_items = self.config.fitness_function.scoring_items
 
         while True:
             if cancellation_requested():
@@ -185,42 +186,32 @@ class GeneticAlgorithm(BaseEngine):
                 self.mark_cancelled(cur_generation)
                 break
 
-            raw_score_snapshots = []
-            if len(self.config.fitness_function.items) > 0:
-                to_normalize = list(fitness_scores)
-                if cur_generation == 0 and self.baseline_result is not None:
-                    to_normalize.append(self.baseline_result)
+            to_normalize = list(fitness_scores)
+            if cur_generation == 0 and self.baseline_result is not None:
+                to_normalize.append(self.baseline_result)
 
-                if cancellation_requested():
-                    self.mark_cancelled(cur_generation)
-                    break
-                raw_score_snapshots = [
-                    (result, result.fitness_result.model_copy(deep=True))
-                    for result in to_normalize
-                ]
-                normalize_generation_scores(
-                    to_normalize,
-                    self.config.fitness_function.items,
-                    self.config.fitness_function.num_components,
-                )
-                if cancellation_requested():
-                    self._restore_unfinalized_scores(raw_score_snapshots)
-                    self.mark_cancelled(cur_generation)
-                    break
-                self.health_check_reporter.update_normalized_scores(to_normalize)
-                self.update_scenario_results(to_normalize)
-                if cancellation_requested():
-                    self._restore_unfinalized_scores(raw_score_snapshots)
-                    self.mark_cancelled(cur_generation)
-                    break
-            else:
-                if cancellation_requested():
-                    self.mark_cancelled(cur_generation)
-                    break
-                self.update_scenario_results(fitness_scores)
-                if cancellation_requested():
-                    self.mark_cancelled(cur_generation)
-                    break
+            if cancellation_requested():
+                self.mark_cancelled(cur_generation)
+                break
+            raw_score_snapshots = [
+                (result, result.fitness_result.model_copy(deep=True))
+                for result in to_normalize
+            ]
+            normalize_generation_scores(
+                to_normalize,
+                scoring_items,
+                self.config.fitness_function.num_components,
+            )
+            if cancellation_requested():
+                self._restore_unfinalized_scores(raw_score_snapshots)
+                self.mark_cancelled(cur_generation)
+                break
+            self.health_check_reporter.update_normalized_scores(to_normalize)
+            self.update_scenario_results(to_normalize)
+            if cancellation_requested():
+                self._restore_unfinalized_scores(raw_score_snapshots)
+                self.mark_cancelled(cur_generation)
+                break
             fitness_scores = sorted(
                 fitness_scores,
                 key=lambda x: x.fitness_result.fitness_score,
@@ -483,14 +474,12 @@ class GeneticAlgorithm(BaseEngine):
             cached_result = self.seen_population[scenario]
             result = copy.deepcopy(cached_result)
             result.scenario_id = next(auto_id)
-            if result.fitness_result.scores and self.config.fitness_function.items:
-                item_weights = normalize_weights(
-                    item.weight for item in self.config.fitness_function.items
-                )
+            if result.fitness_result.scores:
+                items = self.config.fitness_function.scoring_items
                 weights_by_id = {
                     item.id: weight
                     for item, weight in zip(
-                        self.config.fitness_function.items, item_weights
+                        items, normalize_weights(item.weight for item in items)
                     )
                 }
                 for score in result.fitness_result.scores:

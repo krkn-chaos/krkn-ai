@@ -1,7 +1,9 @@
+import os
 import re
 import ipaddress
 import concurrent.futures
 import shlex
+import shutil
 import time
 from collections import Counter
 from typing import Dict, List, Optional, Union
@@ -34,6 +36,13 @@ _NODE_INTERFACE_COMMAND_TIMEOUT = 30
 _NODE_INTERFACE_DISCOVERY_TIMEOUT = 60
 # run_shell can spend five seconds terminating and five draining output.
 _NODE_INTERFACE_CLEANUP_GRACE = 10
+
+# Node debug image for interface discovery. Uses a public image to avoid
+# ImagePullBackOff on Minikube/kind (#358). Override with KRKN_NODE_DEBUG_IMAGE.
+_DEFAULT_NODE_DEBUG_IMAGE = "quay.io/krkn-chaos/krkn-hub-multiarch:workload-krkn-tools"
+_NODE_DEBUG_IMAGE_ENV = "KRKN_NODE_DEBUG_IMAGE"
+_NODE_DEBUG_BINARY: Optional[str] = None
+
 
 # Network interface name prefixes that are valid targets for network chaos.
 # Covers classic and predictable NIC names, bonds, bridges, InfiniBand and
@@ -652,18 +661,65 @@ class ClusterManager:
                             node.name,
                             e,
                         )
+                        node.interfaces = []
+
+            if all(len(n.interfaces) == 0 for n in node_list):
+                image = self._node_debug_image()
+                logger.warning(
+                    "No node interfaces discovered on any node (tried %d node(s) with image '%s'). "
+                    "Network chaos scenarios will be skipped. Check that '%s' is pullable and that "
+                    "'oc debug' or 'kubectl debug' can create privileged pods on your cluster.",
+                    len(node_list),
+                    image,
+                    image,
+                )
 
         logger.debug("Filtered %d nodes", len(node_list))
         return node_list
+
+    def _node_debug_image(self) -> str:
+        return os.environ.get(_NODE_DEBUG_IMAGE_ENV, _DEFAULT_NODE_DEBUG_IMAGE)
+
+    @staticmethod
+    def _resolve_debug_binary() -> Optional[str]:
+        """Return ``oc`` or ``kubectl`` if available, preferring ``oc``."""
+        global _NODE_DEBUG_BINARY  # noqa: PLW0603
+        if _NODE_DEBUG_BINARY is not None:
+            return _NODE_DEBUG_BINARY
+        # oc debug grants privileged chroot; kubectl debug does not.
+        for candidate in ("oc", "kubectl"):
+            if shutil.which(candidate):
+                _NODE_DEBUG_BINARY = candidate
+                return candidate
+        return None
 
     def list_node_interfaces(
         self, node: str, *, timeout: float = _NODE_INTERFACE_COMMAND_TIMEOUT
     ) -> List[str]:
         logger.debug("Listing node interfaces for node %s", node)
+        binary = self._resolve_debug_binary()
+        if binary is None:
+            logger.warning(
+                "Neither 'kubectl' nor 'oc' found on PATH, skipping interface discovery for node %s",
+                node,
+            )
+            return []
+        image = self._node_debug_image()
+        if binary == "kubectl":
+            cmd = (
+                f"{binary} --kubeconfig {shlex.quote(self.kubeconfig)} debug -q --attach "
+                f"{shlex.quote(f'node/{node}')} "
+                f"--image={shlex.quote(image)} -- chroot /host ls /sys/class/net"
+            )
+        else:
+            cmd = (
+                f"{binary} --kubeconfig {shlex.quote(self.kubeconfig)} debug -q "
+                f"{shlex.quote(f'node/{node}')} "
+                f"--image={shlex.quote(image)} -- chroot /host ls /sys/class/net"
+            )
         try:
             log, code = run_shell(
-                f"oc --kubeconfig {shlex.quote(self.kubeconfig)} debug -q "
-                f"{shlex.quote(f'node/{node}')} -- chroot /host ls /sys/class/net",
+                cmd,
                 do_not_log=True,
                 timeout=min(timeout, _NODE_INTERFACE_COMMAND_TIMEOUT),
             )
@@ -676,9 +732,7 @@ class ClusterManager:
 
         interfaces_list = [x.strip() for x in log.splitlines()]
 
-        # Keep only physical/targetable interfaces; drop virtual and internal
-        # ones (loopback, veth pairs, overlay/bridge interfaces created by
-        # container runtimes and CNIs) so chaos never disrupts core networking.
+        # Only keep physical interfaces that can safely be targeted.
         interfaces = [
             intf for intf in interfaces_list if self._is_targetable_interface(intf)
         ]

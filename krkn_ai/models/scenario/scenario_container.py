@@ -15,7 +15,7 @@ from krkn_ai.models.scenario.parameters import (
 
 def container_targets(namespace: Namespace, pod: Pod) -> Dict[str, List[str]]:
     """Names of the containers that can be targeted through each label of the pod."""
-    targets = {}
+    targets: Dict[str, List[str]] = {}
     for label in pod.labels:
         names = [
             c.name

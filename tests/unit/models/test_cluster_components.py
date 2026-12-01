@@ -196,8 +196,7 @@ class TestActiveComponentsContainers:
 
     def test_disabled_container_is_filtered_out(self):
         active = self._cluster().get_active_components()
-        names = [c.name for c in active.namespaces[0].pods[0].containers]
-        assert names == ["cart"]
+        assert [c.name for c in active.namespaces[0].pods[0].containers] == ["cart"]
 
     def test_filters_every_pod_and_namespace_and_keeps_other_fields(self):
         """All disabled containers go, in every pod and namespace. A pod with
@@ -241,9 +240,7 @@ class TestActiveComponentsContainers:
                 ),
             ]
         )
-
         active = cluster.get_active_components()
-
         result = {
             ns.name: {p.name: [c.name for c in p.containers] for p in ns.pods}
             for ns in active.namespaces
@@ -259,5 +256,7 @@ class TestActiveComponentsContainers:
     def test_original_components_are_not_modified(self):
         cluster = self._cluster()
         cluster.get_active_components()
-        names = [c.name for c in cluster.namespaces[0].pods[0].containers]
-        assert names == ["cart", "istio-proxy"]
+        assert [c.name for c in cluster.namespaces[0].pods[0].containers] == [
+            "cart",
+            "istio-proxy",
+        ]

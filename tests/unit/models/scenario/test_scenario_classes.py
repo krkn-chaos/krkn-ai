@@ -257,10 +257,10 @@ class TestContainerScenario:
         )
         cluster = ClusterComponents(namespaces=[Namespace(name="app", pods=[pod])])
         active = cluster.get_active_components()
-
         assert [c.name for c in active.namespaces[0].pods[0].containers] == ["web"]
-        scenario = ContainerScenario(cluster_components=active)
-        assert scenario.container_name.value == "web"
+        assert (
+            ContainerScenario(cluster_components=active).container_name.value == "web"
+        )
 
     def test_container_scenario_raises_when_every_container_disabled(self):
         """With every container disabled there is nothing to target."""
@@ -270,7 +270,6 @@ class TestContainerScenario:
             containers=[Container(name="web", disabled=True)],
         )
         cluster = ClusterComponents(namespaces=[Namespace(name="app", pods=[pod])])
-
         with pytest.raises(ScenarioParameterInitError):
             ContainerScenario(cluster_components=cluster.get_active_components())
 
@@ -326,7 +325,6 @@ class TestContainerScenario:
             # every container of a disabled pod is protected
             expected.remove(("shop", "service=cart", "cart"))
         active = cluster.get_active_components()
-
         assert self._container_targets(active) == expected
         assert self._container_targets(active.get_active_components()) == expected
         assert self._container_targets(active.model_copy(deep=True)) == expected
@@ -374,7 +372,6 @@ class TestContainerScenario:
         active = ClusterComponents(
             namespaces=[Namespace(name="ns", pods=[off, on])]
         ).get_active_components()
-
         assert self._container_targets(active) == {("ns", "pod=b", "c")}
         assert ga_sizing.TARGET_SPACE_COUNTERS["container_scenarios"](active) == 1
 

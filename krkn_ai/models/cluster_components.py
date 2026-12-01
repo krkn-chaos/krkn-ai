@@ -53,7 +53,7 @@ class Namespace(BaseModel):
     vmis: List[VMI] = []
     disabled: bool = False
     # (label, value, container) of the containers dropped by get_active_components
-    _disabled_containers: Set[Tuple[str, str, str]] = PrivateAttr(default=set())
+    _disabled_containers: Set[Tuple[str, str, str]] = PrivateAttr(default_factory=set)
 
     def can_target_container(self, pod: Pod, label: str, container: str) -> bool:
         """Whether no pod sharing this label has the container disabled. Krkn
@@ -81,6 +81,10 @@ class ClusterComponents(BaseModel):
         return self._has_disabled_nodes or any(node.disabled for node in self.nodes)
 
     def get_active_components(self) -> "ClusterComponents":
+        """
+        Returns a new ClusterComponents instance with disabled items filtered out.
+        This provides a centralized way to filter disabled components for all scenarios.
+        """
         """
         Returns a new ClusterComponents instance with disabled items filtered out.
         This provides a centralized way to filter disabled components for all scenarios.

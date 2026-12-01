@@ -6,7 +6,7 @@ import shlex
 import shutil
 import time
 from collections import Counter
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
 
 import requests
 from krkn_lib.k8s.krkn_kubernetes import KrknKubernetes
@@ -42,6 +42,11 @@ _NODE_INTERFACE_CLEANUP_GRACE = 10
 _DEFAULT_NODE_DEBUG_IMAGE = "quay.io/krkn-chaos/krkn-hub-multiarch:workload-krkn-tools"
 _NODE_DEBUG_IMAGE_ENV = "KRKN_NODE_DEBUG_IMAGE"
 _NODE_DEBUG_BINARY: Optional[str] = None
+# kubectl never deletes the pod it creates for 'kubectl debug node/...', unlike
+# 'oc debug'. It labels the pod with this selector and names it
+# node-debugger-<node>-<suffix>, which lets discovery remove its own pods.
+_KUBECTL_DEBUG_POD_LABEL = "app.kubernetes.io/managed-by=kubectl-debug"
+_KUBECTL_DEBUG_API_TIMEOUT = 5
 
 
 # Network interface name prefixes that are valid targets for network chaos.
@@ -717,15 +722,27 @@ class ClusterManager:
                 f"{shlex.quote(f'node/{node}')} "
                 f"--image={shlex.quote(image)} -- chroot /host ls /sys/class/net"
             )
+        command_timeout = min(timeout, _NODE_INTERFACE_COMMAND_TIMEOUT)
+        existing_debug_pods = None
+        if binary == "kubectl":
+            # The pod listing shares this node's time slice with the command.
+            listing_started = time.monotonic()
+            existing_debug_pods = self._kubectl_debug_pods(node)
+            command_timeout = max(
+                1, command_timeout - (time.monotonic() - listing_started)
+            )
         try:
             log, code = run_shell(
                 cmd,
                 do_not_log=True,
-                timeout=min(timeout, _NODE_INTERFACE_COMMAND_TIMEOUT),
+                timeout=command_timeout,
             )
         except ShellCommandTimeoutError:
             logger.warning("Timed out listing interfaces for node %s, skipping", node)
             return []
+        finally:
+            if existing_debug_pods is not None:
+                self._delete_new_kubectl_debug_pods(node, existing_debug_pods)
         if code != 0:
             logger.warning("Unable to find interfaces for node %s", node)
             return []
@@ -738,6 +755,84 @@ class ClusterManager:
         ]
 
         return interfaces
+
+    def _kubectl_debug_pods(self, node: str) -> Optional[Set[Tuple[str, str]]]:
+        """Return (namespace, name) of kubectl debug pods on ``node``.
+
+        Returns None when the pods cannot be listed, so callers skip cleanup
+        rather than guess which pods are theirs. That is logged as a warning
+        because the lookup's pod then stays on the node.
+        """
+        try:
+            pods = self.core_api.list_pod_for_all_namespaces(
+                label_selector=_KUBECTL_DEBUG_POD_LABEL,
+                field_selector=f"spec.nodeName={node}",
+                _request_timeout=_KUBECTL_DEBUG_API_TIMEOUT,
+            ).items
+            prefix = f"node-debugger-{node}-"
+            return {
+                (pod.metadata.namespace, pod.metadata.name)
+                for pod in pods
+                if pod.metadata.name.startswith(prefix)
+            }
+        except Exception as e:
+            logger.warning(
+                "Unable to list kubectl debug pods on node %s, so the "
+                "'node-debugger-%s-*' pod created for interface discovery is not "
+                "cleaned up and may need to be deleted manually: %s",
+                node,
+                node,
+                e,
+            )
+            return None
+
+    def _delete_new_kubectl_debug_pods(
+        self, node: str, existing: Set[Tuple[str, str]]
+    ) -> None:
+        """Delete the debug pods that appeared on ``node`` since ``existing``.
+
+        Pods that were already there, such as a debug session someone started
+        by hand, are left alone. The lookup creates exactly one pod, so when
+        several appeared, another debug session started meanwhile and nothing
+        tells the pods apart: none is deleted.
+        """
+        current = self._kubectl_debug_pods(node)
+        if current is None:
+            return
+        created = sorted(current - existing)
+        if len(created) > 1:
+            logger.warning(
+                "Several kubectl debug pods appeared on node %s during interface "
+                "discovery, not deleting any. Delete the one you do not need "
+                "manually: %s",
+                node,
+                ", ".join(f"{namespace}/{name}" for namespace, name in created),
+            )
+            return
+        for namespace, name in created:
+            try:
+                self.core_api.delete_namespaced_pod(
+                    name=name,
+                    namespace=namespace,
+                    grace_period_seconds=0,
+                    _request_timeout=_KUBECTL_DEBUG_API_TIMEOUT,
+                )
+                logger.debug("Deleted debug pod %s/%s", namespace, name)
+            except ApiException as e:
+                if e.status != 404:
+                    logger.warning(
+                        "Unable to delete debug pod %s/%s, delete it manually: %s",
+                        namespace,
+                        name,
+                        e.reason,
+                    )
+            except Exception as e:
+                logger.warning(
+                    "Unable to delete debug pod %s/%s, delete it manually: %s",
+                    namespace,
+                    name,
+                    e,
+                )
 
     @staticmethod
     def _is_targetable_interface(name: str) -> bool:

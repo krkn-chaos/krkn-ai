@@ -875,6 +875,228 @@ class TestClusterManager:
         assert "--attach" in cmd
         cm._NODE_DEBUG_BINARY = None
 
+    @staticmethod
+    def _debug_pods(*names, namespace="default"):
+        pods = []
+        for name in names:
+            pod = Mock()
+            pod.metadata.namespace = namespace
+            pod.metadata.name = name
+            pods.append(pod)
+        return Mock(items=pods)
+
+    @staticmethod
+    def _use_debug_binary(binary):
+        import krkn_ai.cluster.cluster_manager as cm
+
+        cm._NODE_DEBUG_BINARY = None
+        return patch(
+            "krkn_ai.cluster.cluster_manager.shutil.which",
+            side_effect=lambda b: f"/usr/bin/{b}" if b == binary else None,
+        )
+
+    def test_kubectl_debug_pod_is_deleted_after_lookup(self, cluster_manager):
+        """kubectl debug never removes its node pod, so discovery must"""
+        list_pods = cluster_manager.core_api.list_pod_for_all_namespaces
+        list_pods.side_effect = [
+            self._debug_pods(),
+            self._debug_pods("node-debugger-worker-0-abcde"),
+        ]
+
+        with (
+            self._use_debug_binary("kubectl"),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell",
+                return_value=("eth0\nlo\n", 0),
+            ),
+        ):
+            interfaces = cluster_manager.list_node_interfaces("worker-0")
+
+        assert interfaces == ["eth0"]
+        assert list_pods.call_args.kwargs["label_selector"] == (
+            "app.kubernetes.io/managed-by=kubectl-debug"
+        )
+        assert list_pods.call_args.kwargs["field_selector"] == (
+            "spec.nodeName=worker-0"
+        )
+        delete = cluster_manager.core_api.delete_namespaced_pod
+        delete.assert_called_once()
+        assert delete.call_args.kwargs["name"] == "node-debugger-worker-0-abcde"
+        assert delete.call_args.kwargs["namespace"] == "default"
+
+    def test_kubectl_debug_pod_is_deleted_after_a_timeout(self, cluster_manager):
+        """A pod stuck pulling its image is removed even though run_shell raised"""
+        from krkn_ai.models.custom_errors import ShellCommandTimeoutError
+
+        cluster_manager.core_api.list_pod_for_all_namespaces.side_effect = [
+            self._debug_pods(),
+            self._debug_pods("node-debugger-worker-0-zzzzz", namespace="team-a"),
+        ]
+
+        with (
+            self._use_debug_binary("kubectl"),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell",
+                side_effect=ShellCommandTimeoutError("ImagePullBackOff"),
+            ),
+        ):
+            assert cluster_manager.list_node_interfaces("worker-0") == []
+
+        delete = cluster_manager.core_api.delete_namespaced_pod
+        delete.assert_called_once()
+        assert delete.call_args.kwargs["namespace"] == "team-a"
+
+    def test_existing_kubectl_debug_pods_are_left_alone(self, cluster_manager):
+        """Debug pods someone started by hand, or on another node, are not deleted"""
+        cluster_manager.core_api.list_pod_for_all_namespaces.side_effect = [
+            self._debug_pods(
+                "node-debugger-worker-0-mine1", "node-debugger-worker-0x-other"
+            ),
+            self._debug_pods(
+                "node-debugger-worker-0-mine1",
+                "node-debugger-worker-0x-other",
+                "node-debugger-worker-0-new01",
+            ),
+        ]
+
+        with (
+            self._use_debug_binary("kubectl"),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ),
+        ):
+            cluster_manager.list_node_interfaces("worker-0")
+
+        deleted = [
+            c.kwargs["name"]
+            for c in cluster_manager.core_api.delete_namespaced_pod.call_args_list
+        ]
+        assert deleted == ["node-debugger-worker-0-new01"]
+
+    def test_oc_debug_needs_no_pod_cleanup(self, cluster_manager):
+        """oc debug deletes its own pod, so no pods are listed or deleted"""
+        with (
+            self._use_debug_binary("oc"),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ),
+        ):
+            assert cluster_manager.list_node_interfaces("worker-0") == ["eth0"]
+
+        cluster_manager.core_api.list_pod_for_all_namespaces.assert_not_called()
+        cluster_manager.core_api.delete_namespaced_pod.assert_not_called()
+
+    def test_kubectl_lookup_survives_a_failed_pod_listing(self, cluster_manager):
+        """Without a pod listing nothing is deleted and interfaces still return"""
+        cluster_manager.core_api.list_pod_for_all_namespaces.side_effect = Exception(
+            "forbidden"
+        )
+
+        with (
+            self._use_debug_binary("kubectl"),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ),
+        ):
+            assert cluster_manager.list_node_interfaces("worker-0") == ["eth0"]
+
+        cluster_manager.core_api.delete_namespaced_pod.assert_not_called()
+
+    def test_concurrent_kubectl_debug_pods_are_not_deleted(self, cluster_manager):
+        """Two new pods mean another session started meanwhile: delete neither"""
+        cluster_manager.core_api.list_pod_for_all_namespaces.side_effect = [
+            self._debug_pods(),
+            self._debug_pods(
+                "node-debugger-worker-0-ours1", "node-debugger-worker-0-their"
+            ),
+        ]
+
+        with (
+            self._use_debug_binary("kubectl"),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ),
+            patch("krkn_ai.cluster.cluster_manager.logger") as mock_logger,
+        ):
+            assert cluster_manager.list_node_interfaces("worker-0") == ["eth0"]
+
+        cluster_manager.core_api.delete_namespaced_pod.assert_not_called()
+        warning_args = mock_logger.warning.call_args.args
+        assert "not deleting any" in warning_args[0]
+        assert "default/node-debugger-worker-0-ours1" in warning_args[2]
+        assert "default/node-debugger-worker-0-their" in warning_args[2]
+
+    def test_failed_final_pod_listing_warns_about_the_leftover_pod(
+        self, cluster_manager
+    ):
+        """If only the second listing fails, the pod stays and the log says so"""
+        cluster_manager.core_api.list_pod_for_all_namespaces.side_effect = [
+            self._debug_pods(),
+            Exception("api timeout"),
+        ]
+
+        with (
+            self._use_debug_binary("kubectl"),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ),
+            patch("krkn_ai.cluster.cluster_manager.logger") as mock_logger,
+        ):
+            assert cluster_manager.list_node_interfaces("worker-0") == ["eth0"]
+
+        cluster_manager.core_api.delete_namespaced_pod.assert_not_called()
+        assert "deleted manually" in mock_logger.warning.call_args.args[0]
+
+    def test_pod_listing_time_is_taken_from_the_command_timeout(self, cluster_manager):
+        """A slow pod listing must not stretch the node past its time slice"""
+        clock = [0.0]
+
+        def slow_listing(**kwargs):
+            clock[0] += 4
+            return self._debug_pods()
+
+        cluster_manager.core_api.list_pod_for_all_namespaces.side_effect = slow_listing
+
+        with (
+            self._use_debug_binary("kubectl"),
+            patch("krkn_ai.cluster.cluster_manager.time.monotonic", lambda: clock[0]),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ) as mock_shell,
+        ):
+            cluster_manager.list_node_interfaces("worker-0", timeout=20)
+
+        assert mock_shell.call_args.kwargs["timeout"] == 16
+        assert (
+            cluster_manager.core_api.list_pod_for_all_namespaces.call_args.kwargs[
+                "_request_timeout"
+            ]
+            == 5
+        )
+
+    def test_failed_debug_pod_delete_is_reported_not_raised(self, cluster_manager):
+        """A pod that cannot be deleted is named in a warning for manual cleanup"""
+        from kubernetes.client.rest import ApiException
+
+        cluster_manager.core_api.list_pod_for_all_namespaces.side_effect = [
+            self._debug_pods(),
+            self._debug_pods("node-debugger-worker-0-abcde"),
+        ]
+        cluster_manager.core_api.delete_namespaced_pod.side_effect = ApiException(
+            status=403, reason="Forbidden"
+        )
+
+        with (
+            self._use_debug_binary("kubectl"),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ),
+            patch("krkn_ai.cluster.cluster_manager.logger") as mock_logger,
+        ):
+            assert cluster_manager.list_node_interfaces("worker-0") == ["eth0"]
+
+        assert "node-debugger-worker-0-abcde" in mock_logger.warning.call_args.args
+
 
 def _http_get(path, port, scheme="HTTP"):
     hg = Mock()

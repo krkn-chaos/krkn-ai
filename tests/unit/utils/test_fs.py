@@ -15,6 +15,7 @@ from krkn_ai.utils.fs import (
 from krkn_ai.templates.generator import create_krkn_ai_template
 from krkn_ai.models.cluster_components import (
     ClusterComponents,
+    Container,
     Namespace,
     Pod,
     Node,
@@ -513,6 +514,53 @@ class TestSaveDiscovery:
         assert "original" not in data
         names = [n["name"] for n in data["cluster_components"]["namespaces"]]
         assert "shop" in names
+
+    def test_merge_refreshes_status_but_keeps_disabled(self):
+        """status is read from the cluster, so a component that has recovered is
+        used again. disabled is the user's edit and stays."""
+        existing = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(
+                            name="cart",
+                            disabled=True,
+                            status=False,
+                            containers=[Container(name="main", status=False)],
+                        ),
+                        Pod(name="redis"),
+                    ],
+                )
+            ],
+            nodes=[Node(name="n1", status=False), Node(name="n2")],
+        )
+        discovered = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="cart", containers=[Container(name="main")]),
+                        Pod(name="redis", status=False),
+                    ],
+                )
+            ],
+            nodes=[Node(name="n1"), Node(name="n2", status=False)],
+        )
+
+        merged = merge_components(existing, discovered)
+
+        cart, redis = merged.namespaces[0].pods
+        assert (cart.disabled, cart.status, cart.containers[0].status) == (
+            True,
+            True,
+            True,
+        )
+        assert redis.status is False
+        assert [(n.name, n.status) for n in merged.nodes] == [
+            ("n1", True),
+            ("n2", False),
+        ]
 
     def test_merge_preserves_component_edits_and_adds_new(self, tmp_path):
         """Preserves per-component edits and adds new components on merge."""

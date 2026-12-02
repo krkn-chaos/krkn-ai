@@ -27,11 +27,33 @@ class NodeSelectionResult:
     matching_nodes: List[Node]  # Actual nodes matching the selector
 
 
+def hostname_selector(node: Node) -> str:
+    """The label selector that matches only this node."""
+    hostname = node.labels.get("kubernetes.io/hostname", node.name)
+    return f"kubernetes.io/hostname={hostname}"
+
+
+def node_label_choices(components: ClusterComponents) -> Set[str]:
+    """
+    The ``label=value`` selectors a scenario may use to target nodes.
+
+    krkn matches a selector against every node in the cluster, including the
+    nodes left out of the run (``disabled``, or ``status`` false). When there
+    are any, only each node's own hostname selector is safe to use, because a
+    label shared with a left-out node could reach it.
+    """
+    nodes = [node for node in components.nodes if not node.disabled and node.status]
+    if components.has_disabled_nodes:
+        return {hostname_selector(node) for node in nodes}
+    return {f"{key}={value}" for node in nodes for key, value in node.labels.items()}
+
+
 def select_nodes(components: ClusterComponents) -> NodeSelectionResult:
-    """Avoid shared selectors when they could match a disabled node."""
+    """Avoid shared selectors when they could match a node that is left out
+    of the run (``disabled``, or ``status`` false)."""
     hostname_only = components.has_disabled_nodes
     nodes = (
-        [node for node in components.nodes if not node.disabled]
+        [node for node in components.nodes if not node.disabled and node.status]
         if hostname_only
         else components.nodes
     )
@@ -50,10 +72,7 @@ def select_nodes(components: ClusterComponents) -> NodeSelectionResult:
 
     if rng.random() < 0.5 or not all_labels:
         selected_node = rng.choice(nodes)
-        hostname = selected_node.labels.get(
-            "kubernetes.io/hostname", selected_node.name
-        )
-        node_selector = f"kubernetes.io/hostname={hostname}"
+        node_selector = hostname_selector(selected_node)
         number_of_nodes = 1
         taints_json = _serialize_taints(selected_node.taints)
         matching_nodes = [selected_node]

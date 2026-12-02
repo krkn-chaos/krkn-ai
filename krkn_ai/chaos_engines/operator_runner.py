@@ -4,13 +4,14 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from kubernetes import client, config as kube_config
+from kubernetes import client
+from kubernetes import config as kube_config
 from kubernetes.client.rest import ApiException
 from kubernetes.config.config_exception import ConfigException
 
 from krkn_ai.chaos_engines.cancellation import (
-    CancellationRequested,
     CANCELLATION_EVENT,
+    CancellationRequested,
     cancellation_requested,
     request_cancellation,
 )
@@ -19,7 +20,6 @@ from krkn_ai.models.config import ConfigFile
 from krkn_ai.models.scenario.base import CompositeScenario, Scenario
 from krkn_ai.registry import RegistryContext
 from krkn_ai.utils.logger import get_logger
-
 
 logger = get_logger(__name__)
 
@@ -415,6 +415,10 @@ class OperatorExecutor:
         if metadata.get("uid") != self.env.run_uid:
             self._parent_identity_lost = True
             request_cancellation()
+            return True
+        if metadata.get("deletionTimestamp"):
+            request_cancellation()
+            self._cancellation_observed = True
             return True
         status = parent.get("status", {})
         if parent.get("spec", {}).get("cancelRequested") or status.get("phase") in {

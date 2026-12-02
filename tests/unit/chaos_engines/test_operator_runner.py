@@ -5,23 +5,23 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-
 from kubernetes.config.config_exception import ConfigException
 
+from krkn_ai.chaos_engines.cancellation import (
+    CANCELLATION_EVENT,
+    CancellationRequested,
+    handle_cancellation_signals,
+)
 from krkn_ai.chaos_engines.operator_runner import (
     API_REQUEST_TIMEOUT,
     DEFAULT_CANCEL_GRACE_SECONDS,
-    ChildIdentityChangedError,
-    ChildStopUnconfirmedError,
     GROUP,
-    OperatorEnv,
     PLURAL,
     VERSION,
+    ChildIdentityChangedError,
+    ChildStopUnconfirmedError,
+    OperatorEnv,
     OperatorExecutor,
-)
-from krkn_ai.chaos_engines.cancellation import (
-    CANCELLATION_EVENT,
-    handle_cancellation_signals,
 )
 from krkn_ai.models.cluster_components import (
     ClusterComponents,
@@ -585,7 +585,55 @@ class TestOperatorExecutorScenarioRun:
 
         CANCELLATION_EVENT.clear()
 
-    def test_parent_cancel_patches_child_and_waits_for_cancelled_phase(self):
+    def test_parent_deletion_prevents_submitting_first_child(self):
+        executor = OperatorExecutor.__new__(OperatorExecutor)
+        executor.env = SimpleNamespace(
+            namespace="krkn-operator",
+            run_name="ai-run",
+            run_uid="run-uid",
+            orchestrator_pod_name="orchestrator-pod",
+        )
+        executor.co = Mock()
+        executor.co.get_namespaced_custom_object.return_value = {
+            "metadata": {
+                "uid": "run-uid",
+                "deletionTimestamp": "2026-12-02T10:00:00Z",
+            },
+            "spec": {"cancelRequested": False},
+            "status": {"phase": "Running"},
+        }
+        CANCELLATION_EVENT.clear()
+
+        with pytest.raises(CancellationRequested):
+            executor.execute(object(), generation_id=1, scenario_id=1)
+
+        executor.co.create_namespaced_custom_object.assert_not_called()
+        assert CANCELLATION_EVENT.is_set()
+        assert executor._cancellation_observed is True
+        CANCELLATION_EVENT.clear()
+
+    @pytest.mark.parametrize(
+        "parent",
+        [
+            {
+                "metadata": {"uid": "run-uid"},
+                "spec": {"cancelRequested": True},
+                "status": {"phase": "Cancelling"},
+            },
+            {
+                "metadata": {
+                    "uid": "run-uid",
+                    "deletionTimestamp": "2026-12-02T10:00:00Z",
+                },
+                "spec": {"cancelRequested": False},
+                "status": {"phase": "Running"},
+            },
+        ],
+        ids=["explicit-cancel", "parent-deleting"],
+    )
+    def test_parent_stop_intent_patches_child_and_waits_for_cancelled_phase(
+        self, parent
+    ):
         executor = OperatorExecutor.__new__(OperatorExecutor)
         executor.env = SimpleNamespace(
             namespace="krkn-operator",
@@ -607,11 +655,7 @@ class TestOperatorExecutorScenarioRun:
                 "status": {"phase": "Cancelled"},
             },
         ]
-        executor.co.get_namespaced_custom_object.return_value = {
-            "metadata": {"uid": "run-uid"},
-            "spec": {"cancelRequested": True},
-            "status": {"phase": "Cancelling"},
-        }
+        executor.co.get_namespaced_custom_object.return_value = parent
         executor.poll_interval = 0
         executor._timed_out = False
         executor._cancellation_observed = False

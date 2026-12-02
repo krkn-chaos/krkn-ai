@@ -19,7 +19,13 @@ def build_scenario_command(
     if runner_type == KrknRunnerType.HUB_RUNNER:
         env_list = ""
         for parameter in scenario.parameters:
-            env_list += f' -e {parameter.get_name(return_krknhub_name=True)}="{parameter.get_value(return_krknhub_name=True)}" '
+            param_name = parameter.get_name(return_krknhub_name=True)
+            # run_shell() splits the command with shlex, so quote each value for it;
+            # wrapping in literal double quotes strips embedded quotes (e.g. JSON taints).
+            param_value = shlex.quote(
+                str(parameter.get_value(return_krknhub_name=True))
+            )
+            env_list += f" -e {param_name}={param_value} "
 
         command = PODMAN_TEMPLATE.format(
             wait_duration=scenario.scenario_wait_duration(config.wait_duration),
@@ -32,7 +38,8 @@ def build_scenario_command(
         env_list = ""
         for parameter in scenario.parameters:
             param_name = parameter.get_name(return_krknhub_name=False)
-            env_list += f'--{param_name} "{parameter.get_value()}" '
+            param_value = shlex.quote(str(parameter.get_value()))
+            env_list += f"--{param_name} {param_value} "
 
         command = KRKNCTL_TEMPLATE.format(
             wait_duration=scenario.scenario_wait_duration(config.wait_duration),

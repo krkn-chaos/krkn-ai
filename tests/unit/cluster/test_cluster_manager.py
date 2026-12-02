@@ -518,9 +518,15 @@ class TestClusterManager:
         }
 
         # Mock node interfaces
-        with patch(
-            "krkn_ai.cluster.cluster_manager.run_shell",
-            return_value=("eth0\nens5\nlo\n", 0),
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell",
+                return_value=("eth0\nens5\nlo\n", 0),
+            ),
         ):
             nodes = cluster_manager.list_nodes(
                 node_label_pattern="kubernetes.io/hostname|custom-label"
@@ -557,7 +563,13 @@ class TestClusterManager:
         )
 
         # Mock interfaces failure
-        with patch("krkn_ai.cluster.cluster_manager.run_shell", return_value=("", 1)):
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
+            patch("krkn_ai.cluster.cluster_manager.run_shell", return_value=("", 1)),
+        ):
             nodes = cluster_manager.list_nodes()
 
         assert len(nodes) == 1
@@ -631,12 +643,18 @@ class TestClusterManager:
 
     def test_list_node_interfaces_filters_network_interfaces(self, cluster_manager):
         """list_node_interfaces keeps physical/bridge NICs and drops virtual ones (#294)."""
-        with patch(
-            "krkn_ai.cluster.cluster_manager.run_shell",
-            return_value=(
-                "eth0\nens5\neno1\nbond0\nbr-ex\n"
-                "br-int\nlo\novs-system\nveth1a2b\npodman0\nppp0\n",
-                0,
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell",
+                return_value=(
+                    "eth0\nens5\neno1\nbond0\nbr-ex\n"
+                    "br-int\nlo\novs-system\nveth1a2b\npodman0\nppp0\n",
+                    0,
+                ),
             ),
         ):
             interfaces = cluster_manager.list_node_interfaces("test-node")
@@ -698,10 +716,162 @@ class TestClusterManager:
         self, cluster_manager
     ):
         """Test list_node_interfaces returns empty list when shell command fails"""
-        with patch("krkn_ai.cluster.cluster_manager.run_shell", return_value=("", 1)):
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
+            patch("krkn_ai.cluster.cluster_manager.run_shell", return_value=("", 1)),
+        ):
             interfaces = cluster_manager.list_node_interfaces("test-node")
 
         assert interfaces == []
+
+    def test_list_node_interfaces_uses_kubectl_and_public_image(self, cluster_manager):
+        """list_node_interfaces invokes oc debug with the public debug image."""
+        import krkn_ai.cluster.cluster_manager as cm
+
+        cm._NODE_DEBUG_BINARY = None  # force re-resolution in test
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell",
+                return_value=("eth0\nlo\n", 0),
+            ) as mock_shell,
+        ):
+            interfaces = cluster_manager.list_node_interfaces("worker-0")
+
+        assert interfaces == ["eth0"]
+        cmd = mock_shell.call_args.args[0]
+        assert "oc" in cmd
+        assert "quay.io/krkn-chaos/krkn-hub-multiarch:workload-krkn-tools" in cmd
+        assert "node/worker-0" in cmd
+        assert "chroot /host ls /sys/class/net" in cmd
+        assert mock_shell.call_args.kwargs["timeout"] == 30
+
+    def test_list_node_interfaces_prefers_oc_over_kubectl(self, cluster_manager):
+        """oc is preferred when both binaries are present."""
+        import krkn_ai.cluster.cluster_manager as cm
+
+        cm._NODE_DEBUG_BINARY = None
+
+        def which_side_effect(binary):
+            return f"/usr/bin/{binary}"
+
+        with patch(
+            "krkn_ai.cluster.cluster_manager.shutil.which",
+            side_effect=which_side_effect,
+        ):
+            binary = ClusterManager._resolve_debug_binary()
+        assert binary == "oc"
+        # Reset for other tests -- second call should hit cache.
+        assert ClusterManager._resolve_debug_binary() == "oc"
+        cm._NODE_DEBUG_BINARY = None
+
+    def test_list_node_interfaces_falls_back_to_kubectl_when_oc_missing(
+        self, cluster_manager
+    ):
+        """kubectl is used when oc is unavailable."""
+        import krkn_ai.cluster.cluster_manager as cm
+
+        cm._NODE_DEBUG_BINARY = None
+
+        def which_side_effect(binary):
+            return "/usr/bin/kubectl" if binary == "kubectl" else None
+
+        with patch(
+            "krkn_ai.cluster.cluster_manager.shutil.which",
+            side_effect=which_side_effect,
+        ):
+            binary = ClusterManager._resolve_debug_binary()
+        assert binary == "kubectl"
+        cm._NODE_DEBUG_BINARY = None
+
+    def test_list_node_interfaces_uses_custom_image_from_env(self, cluster_manager):
+        """KRKN_NODE_DEBUG_IMAGE overrides the default debug image."""
+        import krkn_ai.cluster.cluster_manager as cm
+
+        cm._NODE_DEBUG_BINARY = None
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
+            patch.dict(
+                "os.environ", {"KRKN_NODE_DEBUG_IMAGE": "quay.io/example/custom:debug"}
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ) as mock_shell,
+        ):
+            cluster_manager.list_node_interfaces("worker-0")
+        assert "quay.io/example/custom:debug" in mock_shell.call_args.args[0]
+        cm._NODE_DEBUG_BINARY = None
+
+    def test_list_node_interfaces_warns_when_no_debug_binary(self, cluster_manager):
+        """Missing kubectl/oc results in empty interfaces and a warning, not an exception."""
+        import krkn_ai.cluster.cluster_manager as cm
+
+        cm._NODE_DEBUG_BINARY = None
+        with (
+            patch("krkn_ai.cluster.cluster_manager.shutil.which", return_value=None),
+            patch("krkn_ai.cluster.cluster_manager.logger") as mock_logger,
+            patch("krkn_ai.cluster.cluster_manager.run_shell") as mock_shell,
+        ):
+            result = cluster_manager.list_node_interfaces("worker-0")
+        assert result == []
+        mock_shell.assert_not_called()
+        assert any(
+            "kubectl" in str(c.args) or "oc" in str(c.args)
+            for c in mock_logger.warning.call_args_list
+        )
+        cm._NODE_DEBUG_BINARY = None
+
+    def test_list_node_interfaces_respects_per_node_timeout(self, cluster_manager):
+        """Per-node timeout is clamped to _NODE_INTERFACE_COMMAND_TIMEOUT."""
+        import krkn_ai.cluster.cluster_manager as cm
+
+        cm._NODE_DEBUG_BINARY = None
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/kubectl",
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ) as mock_shell,
+        ):
+            cluster_manager.list_node_interfaces("worker-0", timeout=999)
+        # Clamped to the constant, not the caller's 999.
+        assert mock_shell.call_args.kwargs["timeout"] == 30
+        cm._NODE_DEBUG_BINARY = None
+
+    def test_list_node_interfaces_handles_timeout_gracefully(self, cluster_manager):
+        """Timeout during debug command returns [] and logs a warning."""
+        import krkn_ai.cluster.cluster_manager as cm
+        from krkn_ai.models.custom_errors import ShellCommandTimeoutError
+
+        cm._NODE_DEBUG_BINARY = None
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/kubectl",
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell",
+                side_effect=ShellCommandTimeoutError("timed out"),
+            ),
+            patch("krkn_ai.cluster.cluster_manager.logger") as mock_logger,
+        ):
+            result = cluster_manager.list_node_interfaces("worker-0")
+        assert result == []
+        assert any(
+            "Timed out" in str(c.args[0]) for c in mock_logger.warning.call_args_list
+        )
+        cm._NODE_DEBUG_BINARY = None
 
     def test_list_nodes_fetches_interfaces_for_all_nodes(self, cluster_manager):
         """All nodes get interfaces populated even when fetched concurrently"""
@@ -728,9 +898,15 @@ class TestClusterManager:
             Exception("no metrics")
         )
 
-        with patch(
-            "krkn_ai.cluster.cluster_manager.run_shell",
-            return_value=("eth0\n", 0),
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell",
+                return_value=("eth0\n", 0),
+            ),
         ):
             nodes = cluster_manager.list_nodes()
 
@@ -769,8 +945,14 @@ class TestClusterManager:
                 raise ShellCommandTimeoutError("timed out")
             return ("eth0\n", 0)
 
-        with patch(
-            "krkn_ai.cluster.cluster_manager.run_shell", side_effect=fake_run_shell
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", side_effect=fake_run_shell
+            ),
         ):
             nodes = cluster_manager.list_nodes()
 
@@ -817,6 +999,10 @@ class TestClusterManager:
                 "krkn_ai.cluster.cluster_manager._NODE_INTERFACE_DISCOVERY_TIMEOUT", 2
             ),
             patch("krkn_ai.cluster.cluster_manager._NODE_INTERFACE_CLEANUP_GRACE", 0),
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                return_value="/usr/bin/oc",
+            ),
             patch("krkn_ai.cluster.cluster_manager.run_shell", side_effect=probe),
             patch(
                 "krkn_ai.cluster.cluster_manager.concurrent.futures.as_completed",
@@ -830,6 +1016,26 @@ class TestClusterManager:
             "completed": ["eth0"],
             "not-started": [],
         }
+
+    def test_list_node_interfaces_kubectl_uses_privileged_attach(self, cluster_manager):
+        """kubectl fallback adds --attach to capture chroot output."""
+        import krkn_ai.cluster.cluster_manager as cm
+
+        cm._NODE_DEBUG_BINARY = None
+        with (
+            patch(
+                "krkn_ai.cluster.cluster_manager.shutil.which",
+                side_effect=lambda b: "/usr/bin/kubectl" if b == "kubectl" else None,
+            ),
+            patch(
+                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
+            ) as mock_shell,
+        ):
+            cluster_manager.list_node_interfaces("worker-1")
+        cmd = mock_shell.call_args.args[0]
+        assert "kubectl" in cmd
+        assert "--attach" in cmd
+        cm._NODE_DEBUG_BINARY = None
 
 
 def _http_get(path, port, scheme="HTTP"):

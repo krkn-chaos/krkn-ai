@@ -117,8 +117,8 @@ class FitnessCalculator:
                         f"errored: {e}. Fix this before starting the experiment."
                     )
 
-    def calculate_fitness_value(self, start, end, query, fitness_type):
-        """Calculate fitness score for scenario run"""
+    def calculate_fitness_value(self, start, end, query, fitness_type) -> float:
+        """Calculate fitness for a scenario run, treating non-finite values as zero."""
         if is_mock_enabled(MockType.FITNESS):
             scale = rng.choice([1.0, 1e3, 1e6, 1e9])
             return rng.random() * scale
@@ -128,9 +128,20 @@ class FitnessCalculator:
         for retry in range(retries):
             try:
                 if fitness_type == FitnessFunctionType.point:
-                    return self.calculate_point_fitness(start, end, query)
+                    score = self.calculate_point_fitness(start, end, query)
                 elif fitness_type == FitnessFunctionType.range:
-                    return self.calculate_range_fitness(start, end, query)
+                    score = self.calculate_range_fitness(start, end, query)
+                else:
+                    continue
+
+                if not math.isfinite(score):
+                    logger.warning(
+                        "Scoring non-finite fitness value %s as zero for query %r",
+                        score,
+                        query,
+                    )
+                    return 0.0
+                return score
             except FitnessFunctionConfigurationError:
                 raise
             except Exception as error:
@@ -268,15 +279,11 @@ def normalize_generation_scores(
 ) -> None:
     """Apply log + per-generation min-max normalization to Prometheus scores.
 
-    Mutates results in-place.  Skips misconfiguration results (fitness == -1).
+    Mutates results in-place. Skips results without any SLO measurements.
     A singleton cohort has no relative signal, like an equal-valued cohort:
     its Prometheus items normalize to zero, but its total is still recomputed.
     """
-    valid = [
-        r
-        for r in results
-        if r.fitness_result.scores and r.fitness_result.fitness_score != -1.0
-    ]
+    valid = [r for r in results if r.fitness_result.scores]
 
     by_item: Dict[int, List[FitnessScoreResult]] = defaultdict(list)
     for r in valid:
@@ -312,5 +319,7 @@ def normalize_generation_scores(
             ]
         )
         r.fitness_result.fitness_score = (
-            (raw_total / num_components * 100) if num_components else 0.0
+            min(100.0, max(0.0, raw_total / num_components * 100))
+            if num_components
+            else 0.0
         )

@@ -164,6 +164,13 @@ class FitnessFunction(BaseModel):
     items: List[FitnessFunctionItem] = []
 
     @property
+    def scoring_items(self) -> List[FitnessFunctionItem]:
+        """Return the active queries without changing the supplied config."""
+        if self.query is not None:
+            return [FitnessFunctionItem(id=0, query=self.query, type=self.type)]
+        return self.items
+
+    @property
     def num_components(self) -> int:
         return sum(
             [

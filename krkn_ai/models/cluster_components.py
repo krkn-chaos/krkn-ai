@@ -32,7 +32,7 @@ pod can't be scheduled on it. Pods that have finished (``Succeeded`` or
 ``Failed``) can't recover, so they are not discovered at all.
 """
 
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Set, Tuple, Union
 from pydantic import BaseModel, PrivateAttr
 
 
@@ -90,6 +90,14 @@ class Namespace(BaseModel):
     pvcs: List[PVC] = []
     vmis: List[VMI] = []
     disabled: bool = False
+    # (label, value, container) of the containers left out by get_active_components,
+    # because they or their pod are disabled or not running
+    _disabled_containers: Set[Tuple[str, str, str]] = PrivateAttr(default_factory=set)
+
+    def can_target_container(self, pod: Pod, label: str, container: str) -> bool:
+        """Whether no pod sharing this label has the container disabled. Krkn
+        picks among all the pods matching the label."""
+        return (label, pod.labels[label], container) not in self._disabled_containers
 
 
 class Node(BaseModel):
@@ -135,9 +143,13 @@ class ClusterComponents(BaseModel):
                 name=ns.name,
                 pods=[
                     p.model_copy(
-                        update={"containers": [c for c in p.containers if c.status]}
+                        update={
+                            "containers": [
+                                c for c in p.containers if not c.disabled and c.status
+                            ]
+                        }
                     )
-                    if not all(c.status for c in p.containers)
+                    if any(c.disabled or not c.status for c in p.containers)
                     else p
                     for p in ns.pods
                     if not p.disabled and p.status
@@ -147,6 +159,13 @@ class ClusterComponents(BaseModel):
                 vmis=[vmi for vmi in ns.vmis if not vmi.disabled],
                 disabled=ns.disabled,
             )
+            active_ns._disabled_containers = ns._disabled_containers | {
+                (label, value, c.name)
+                for p in ns.pods
+                for c in p.containers
+                if c.disabled or p.disabled or not c.status or not p.status
+                for label, value in p.labels.items()
+            }
             active_namespaces.append(active_ns)
 
         active_nodes = [n for n in self.nodes if not n.disabled and n.status]

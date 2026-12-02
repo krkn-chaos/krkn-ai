@@ -345,6 +345,57 @@ class TestKrknRunnerRun:
         assert result.fitness_result.krkn_failure_score == KRKN_HUB_FAILURE_SCORE
         assert result.fitness_result.fitness_score == KRKN_HUB_FAILURE_SCORE / 2 * 100
 
+    @pytest.mark.parametrize("fitness_type", list(FitnessFunctionType))
+    @pytest.mark.parametrize("bad_value", ["NaN", "+Inf", "-Inf"])
+    @pytest.mark.parametrize("include_krkn_failure", [True, False])
+    def test_non_finite_query_preserves_krkn_failure_score(
+        self,
+        fitness_type,
+        bad_value,
+        include_krkn_failure,
+        minimal_config,
+        temp_output_dir,
+        monkeypatch,
+    ):
+        monkeypatch.setenv("MOCK", "false")
+        monkeypatch.setenv("MOCK_FITNESS", "false")
+        minimal_config.fitness_function = FitnessFunction(
+            query=(
+                "sum(up)"
+                if fitness_type == FitnessFunctionType.point
+                else "max_over_time(up[$range$])"
+            ),
+            type=fitness_type,
+            include_krkn_failure=include_krkn_failure,
+            include_health_check_failure=False,
+            include_health_check_response_time=False,
+        )
+        response = [[{"values": [[1000, "5"]]}]]  # Preflight
+        if fitness_type == FitnessFunctionType.point:
+            response.append([{"values": [[1000, "5"]]}])
+        response.append([{"values": [[2000, bad_value]]}])
+
+        with (
+            patch(
+                "krkn_ai.chaos_engines.krkn_runner.create_prometheus_client"
+            ) as client,
+            patch("krkn_ai.chaos_engines.krkn_runner.HealthCheckWatcher") as watcher,
+            patch("krkn_ai.chaos_engines.krkn_runner.run_shell", return_value=("", 2)),
+        ):
+            client.return_value.process_prom_query_in_range.side_effect = response
+            watcher.return_value.get_results.return_value = {}
+            runner = KrknRunner(
+                minimal_config, temp_output_dir, KrknRunnerType.CLI_RUNNER
+            )
+            result = runner.run(
+                DummyScenario(cluster_components=ClusterComponents()), 0
+            )
+
+        (score,) = result.fitness_result.scores
+        assert score.fitness_score == score.weighted_score == 0.0
+        expected = KRKN_HUB_FAILURE_SCORE / 2 * 100 if include_krkn_failure else 0.0
+        assert result.fitness_result.fitness_score == expected
+
     def test_run_raises_for_unsupported_scenario_type(
         self, minimal_config, temp_output_dir
     ):

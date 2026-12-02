@@ -6,12 +6,25 @@ import shlex
 import shutil
 import time
 from collections import Counter
-from typing import Dict, List, Optional, Set, Tuple, Union
+from math import ceil
+from typing import Dict, List, Optional, Union
+from uuid import uuid4
 
 import requests
 from krkn_lib.k8s.krkn_kubernetes import KrknKubernetes
-from kubernetes.client.models import V1Pod, V1PodSpec, V1Service
+from kubernetes.client.models import (
+    V1Container,
+    V1DeleteOptions,
+    V1ObjectMeta,
+    V1Pod,
+    V1PodSpec,
+    V1Preconditions,
+    V1Service,
+    V1Toleration,
+)
 from kubernetes.client.rest import ApiException
+from kubernetes.config import list_kube_config_contexts
+from urllib3.exceptions import HTTPError
 from krkn_ai.utils import run_shell
 from krkn_ai.utils.logger import get_logger
 from krkn_ai.models.custom_errors import ShellCommandTimeoutError
@@ -36,17 +49,13 @@ _NODE_INTERFACE_COMMAND_TIMEOUT = 30
 _NODE_INTERFACE_DISCOVERY_TIMEOUT = 60
 # run_shell can spend five seconds terminating and five draining output.
 _NODE_INTERFACE_CLEANUP_GRACE = 10
+_NODE_INTERFACE_API_TIMEOUT = 5
+_NODE_INTERFACE_POLL_INTERVAL = 0.5
 
 # Node debug image for interface discovery. Uses a public image to avoid
 # ImagePullBackOff on Minikube/kind (#358). Override with KRKN_NODE_DEBUG_IMAGE.
 _DEFAULT_NODE_DEBUG_IMAGE = "quay.io/krkn-chaos/krkn-hub-multiarch:workload-krkn-tools"
 _NODE_DEBUG_IMAGE_ENV = "KRKN_NODE_DEBUG_IMAGE"
-_NODE_DEBUG_BINARY: Optional[str] = None
-# kubectl never deletes the pod it creates for 'kubectl debug node/...', unlike
-# 'oc debug'. It labels the pod with this selector and names it
-# node-debugger-<node>-<suffix>, which lets discovery remove its own pods.
-_KUBECTL_DEBUG_POD_LABEL = "app.kubernetes.io/managed-by=kubectl-debug"
-_KUBECTL_DEBUG_API_TIMEOUT = 5
 
 
 # Network interface name prefixes that are valid targets for network chaos.
@@ -672,8 +681,8 @@ class ClusterManager:
                 image = self._node_debug_image()
                 logger.warning(
                     "No node interfaces discovered on any node (tried %d node(s) with image '%s'). "
-                    "Network chaos scenarios will be skipped. Check that '%s' is pullable and that "
-                    "'oc debug' or 'kubectl debug' can create privileged pods on your cluster.",
+                    "Network chaos scenarios will be skipped. Check that '%s' is pullable "
+                    "and that the cluster allows node interface discovery pods.",
                     len(node_list),
                     image,
                     image,
@@ -685,153 +694,135 @@ class ClusterManager:
     def _node_debug_image(self) -> str:
         return os.environ.get(_NODE_DEBUG_IMAGE_ENV, _DEFAULT_NODE_DEBUG_IMAGE)
 
-    @staticmethod
-    def _resolve_debug_binary() -> Optional[str]:
-        """Return ``oc`` or ``kubectl`` if available, preferring ``oc``."""
-        global _NODE_DEBUG_BINARY  # noqa: PLW0603
-        if _NODE_DEBUG_BINARY is not None:
-            return _NODE_DEBUG_BINARY
-        # oc debug grants privileged chroot; kubectl debug does not.
-        for candidate in ("oc", "kubectl"):
-            if shutil.which(candidate):
-                _NODE_DEBUG_BINARY = candidate
-                return candidate
-        return None
-
     def list_node_interfaces(
         self, node: str, *, timeout: float = _NODE_INTERFACE_COMMAND_TIMEOUT
     ) -> List[str]:
         logger.debug("Listing node interfaces for node %s", node)
-        binary = self._resolve_debug_binary()
-        if binary is None:
-            logger.warning(
-                "Neither 'kubectl' nor 'oc' found on PATH, skipping interface discovery for node %s",
-                node,
-            )
+        timeout = min(timeout, _NODE_INTERFACE_COMMAND_TIMEOUT)
+        if timeout <= 0:
             return []
         image = self._node_debug_image()
-        if binary == "kubectl":
+        if shutil.which("oc"):
             cmd = (
-                f"{binary} --kubeconfig {shlex.quote(self.kubeconfig)} debug -q --attach "
+                f"oc --kubeconfig {shlex.quote(self.kubeconfig)} debug -q "
                 f"{shlex.quote(f'node/{node}')} "
                 f"--image={shlex.quote(image)} -- chroot /host ls /sys/class/net"
             )
+            try:
+                log, code = run_shell(cmd, do_not_log=True, timeout=timeout)
+            except ShellCommandTimeoutError:
+                logger.warning(
+                    "Timed out listing interfaces for node %s, skipping", node
+                )
+                return []
+            if code != 0:
+                logger.warning("Unable to find interfaces for node %s", node)
+                return []
         else:
-            cmd = (
-                f"{binary} --kubeconfig {shlex.quote(self.kubeconfig)} debug -q "
-                f"{shlex.quote(f'node/{node}')} "
-                f"--image={shlex.quote(image)} -- chroot /host ls /sys/class/net"
-            )
-        command_timeout = min(timeout, _NODE_INTERFACE_COMMAND_TIMEOUT)
-        existing_debug_pods = None
-        if binary == "kubectl":
-            # The pod listing shares this node's time slice with the command.
-            listing_started = time.monotonic()
-            existing_debug_pods = self._kubectl_debug_pods(node)
-            command_timeout = max(
-                1, command_timeout - (time.monotonic() - listing_started)
-            )
-        try:
-            log, code = run_shell(
-                cmd,
-                do_not_log=True,
-                timeout=command_timeout,
-            )
-        except ShellCommandTimeoutError:
-            logger.warning("Timed out listing interfaces for node %s, skipping", node)
-            return []
-        finally:
-            if existing_debug_pods is not None:
-                self._delete_new_kubectl_debug_pods(node, existing_debug_pods)
-        if code != 0:
-            logger.warning("Unable to find interfaces for node %s", node)
-            return []
-
-        interfaces_list = [x.strip() for x in log.splitlines()]
-
-        # Only keep physical interfaces that can safely be targeted.
-        interfaces = [
-            intf for intf in interfaces_list if self._is_targetable_interface(intf)
+            log = self._node_interface_logs_from_pod(node, image, timeout)
+        return [
+            intf
+            for intf in map(str.strip, log.splitlines())
+            if self._is_targetable_interface(intf)
         ]
 
-        return interfaces
-
-    def _kubectl_debug_pods(self, node: str) -> Optional[Set[Tuple[str, str]]]:
-        """Return (namespace, name) of kubectl debug pods on ``node``.
-
-        Returns None when the pods cannot be listed, so callers skip cleanup
-        rather than guess which pods are theirs. That is logged as a warning
-        because the lookup's pod then stays on the node.
-        """
+    def _node_interface_logs_from_pod(
+        self, node: str, image: str, timeout: float
+    ) -> str:
+        _, context = list_kube_config_contexts(config_file=self.kubeconfig)
+        namespace = context["context"].get("namespace") or "default"
+        name = f"krkn-node-interfaces-{uuid4().hex}"
+        probe = V1Pod(
+            metadata=V1ObjectMeta(name=name),
+            spec=V1PodSpec(
+                node_name=node,
+                # The host network namespace exposes the node's interfaces in sysfs.
+                host_network=True,
+                restart_policy="Never",
+                active_deadline_seconds=ceil(timeout),
+                automount_service_account_token=False,
+                tolerations=[V1Toleration(operator="Exists")],
+                containers=[
+                    V1Container(
+                        name="interfaces", image=image, command=["ls", "/sys/class/net"]
+                    )
+                ],
+            ),
+        )
+        deadline = time.monotonic() + timeout
+        uid: Optional[str] = None
+        cleanup_needed = True
         try:
-            pods = self.core_api.list_pod_for_all_namespaces(
-                label_selector=_KUBECTL_DEBUG_POD_LABEL,
-                field_selector=f"spec.nodeName={node}",
-                _request_timeout=_KUBECTL_DEBUG_API_TIMEOUT,
-            ).items
-            prefix = f"node-debugger-{node}-"
-            return {
-                (pod.metadata.namespace, pod.metadata.name)
-                for pod in pods
-                if pod.metadata.name.startswith(prefix)
-            }
-        except Exception as e:
-            logger.warning(
-                "Unable to list kubectl debug pods on node %s, so the "
-                "'node-debugger-%s-*' pod created for interface discovery is not "
-                "cleaned up and may need to be deleted manually: %s",
-                node,
-                node,
-                e,
+            pod = self.core_api.create_namespaced_pod(
+                namespace=namespace,
+                body=probe,
+                _request_timeout=self._node_interface_request_timeout(timeout),
             )
-            return None
-
-    def _delete_new_kubectl_debug_pods(
-        self, node: str, existing: Set[Tuple[str, str]]
-    ) -> None:
-        """Delete the debug pods that appeared on ``node`` since ``existing``.
-
-        Pods that were already there, such as a debug session someone started
-        by hand, are left alone. The lookup creates exactly one pod, so when
-        several appeared, another debug session started meanwhile and nothing
-        tells the pods apart: none is deleted.
-        """
-        current = self._kubectl_debug_pods(node)
-        if current is None:
-            return
-        created = sorted(current - existing)
-        if len(created) > 1:
-            logger.warning(
-                "Several kubectl debug pods appeared on node %s during interface "
-                "discovery, not deleting any. Delete the one you do not need "
-                "manually: %s",
-                node,
-                ", ".join(f"{namespace}/{name}" for namespace, name in created),
-            )
-            return
-        for namespace, name in created:
-            try:
-                self.core_api.delete_namespaced_pod(
-                    name=name,
-                    namespace=namespace,
-                    grace_period_seconds=0,
-                    _request_timeout=_KUBECTL_DEBUG_API_TIMEOUT,
-                )
-                logger.debug("Deleted debug pod %s/%s", namespace, name)
-            except ApiException as e:
-                if e.status != 404:
+            uid = pod.metadata.uid
+            while (remaining := deadline - time.monotonic()) > 0:
+                if pod.status.phase == "Succeeded":
+                    return self.core_api.read_namespaced_pod_log(
+                        name=name,
+                        namespace=namespace,
+                        container="interfaces",
+                        _request_timeout=self._node_interface_request_timeout(
+                            remaining
+                        ),
+                    )
+                if pod.status.phase == "Failed":
                     logger.warning(
-                        "Unable to delete debug pod %s/%s, delete it manually: %s",
+                        "Interface probe %s/%s failed on node %s: %s",
                         namespace,
                         name,
-                        e.reason,
+                        node,
+                        pod.status.message or pod.status.reason or "pod failed",
                     )
-            except Exception as e:
+                    return ""
+                time.sleep(min(remaining, _NODE_INTERFACE_POLL_INTERVAL))
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    break
+                pod = self.core_api.read_namespaced_pod(
+                    name=name,
+                    namespace=namespace,
+                    _request_timeout=self._node_interface_request_timeout(remaining),
+                )
+            logger.warning("Timed out listing interfaces for node %s, skipping", node)
+            return ""
+        except (ApiException, HTTPError) as e:
+            # A lost response can hide a successful create. Only skip deletion
+            # on an explicit rejection, including a name collision.
+            if uid is None and isinstance(e, ApiException) and e.status is not None:
+                cleanup_needed = not (400 <= e.status < 500 and e.status != 408)
+            logger.warning("Unable to list interfaces for node %s: %s", node, e)
+            return ""
+        finally:
+            if cleanup_needed:
+                self._delete_interface_probe(namespace, name, uid)
+
+    @staticmethod
+    def _node_interface_request_timeout(remaining: float) -> tuple[float, float]:
+        # The client requires a (connect, read) tuple for fractional timeouts.
+        per_phase = min(remaining, _NODE_INTERFACE_API_TIMEOUT) / 2
+        return per_phase, per_phase
+
+    def _delete_interface_probe(
+        self, namespace: str, name: str, uid: Optional[str]
+    ) -> None:
+        try:
+            self.core_api.delete_namespaced_pod(
+                name=name,
+                namespace=namespace,
+                body=V1DeleteOptions(
+                    grace_period_seconds=0,
+                    preconditions=V1Preconditions(uid=uid) if uid else None,
+                ),
+                _request_timeout=_NODE_INTERFACE_API_TIMEOUT,
+            )
+        except (ApiException, HTTPError) as e:
+            if not isinstance(e, ApiException) or e.status != 404:
                 logger.warning(
-                    "Unable to delete debug pod %s/%s, delete it manually: %s",
-                    namespace,
-                    name,
-                    e,
+                    "Unable to delete interface probe %s/%s: %s", namespace, name, e
                 )
 
     @staticmethod

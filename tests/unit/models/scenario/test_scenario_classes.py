@@ -2,6 +2,8 @@
 Scenario classes tests (PodScenario, ContainerScenario, etc.)
 """
 
+import shlex
+
 import pytest
 from unittest.mock import patch
 from krkn_ai.models.scenario.scenario_dummy import DummyScenario
@@ -492,17 +494,18 @@ class TestNodeMemoryHogScenario:
         cli_cmd, _ = build_scenario_commands(
             scenario, config, KrknRunnerType.CLI_RUNNER
         )
+        cli_tokens = shlex.split(cli_cmd)
         assert (
-            f'--memory-consumption "{scenario.node_memory_percentage.value}%"'
-            in cli_cmd
+            cli_tokens[cli_tokens.index("--memory-consumption") + 1]
+            == f"{scenario.node_memory_percentage.value}%"
         )
 
         hub_cmd, _ = build_scenario_commands(
             scenario, config, KrknRunnerType.HUB_RUNNER
         )
         assert (
-            f'-e MEMORY_CONSUMPTION_PERCENTAGE="{scenario.node_memory_percentage.value}%"'
-            in hub_cmd
+            f"MEMORY_CONSUMPTION_PERCENTAGE={scenario.node_memory_percentage.value}%"
+            in shlex.split(hub_cmd)
         )
 
 
@@ -883,9 +886,14 @@ class TestWorkloadImageSerialization:
 
         for image in (default_image, "quay.io/custom/workload:test"):
             image_parameter.value = image
-            for runner_type, argument in (
-                (KrknRunnerType.CLI_RUNNER, f'--image "{image}"'),
-                (KrknRunnerType.HUB_RUNNER, f'-e IMAGE="{image}"'),
-            ):
-                command, _ = build_scenario_commands(scenario, config, runner_type)
-                assert argument in command
+            cli_cmd, _ = build_scenario_commands(
+                scenario, config, KrknRunnerType.CLI_RUNNER
+            )
+            cli_tokens = shlex.split(cli_cmd)
+            assert cli_tokens[cli_tokens.index("--image") + 1] == image
+
+            hub_cmd, _ = build_scenario_commands(
+                scenario, config, KrknRunnerType.HUB_RUNNER
+            )
+            hub_tokens = shlex.split(hub_cmd)
+            assert f"IMAGE={image}" in hub_tokens

@@ -355,6 +355,40 @@ class TestContainerScenario:
             ("ns", "pod=b", "c")
         }
 
+    def test_container_scenario_avoids_selectors_of_containers_that_are_not_running(
+        self,
+    ):
+        """krkn picks among every pod matching the label, so a container that is
+        not running on one pod can't be targeted through a label that pod shares
+        with a running one. Pods that are not running are left out the same way."""
+        stopped = Pod(
+            name="a",
+            labels={"app": "web"},
+            containers=[Container(name="c"), Container(name="proxy", status=False)],
+        )
+        pending = Pod(
+            name="p",
+            labels={"app": "web"},
+            containers=[Container(name="c", status=False)],
+            status=False,
+        )
+        running = Pod(
+            name="b",
+            labels={"app": "web", "pod": "b"},
+            containers=[Container(name="c"), Container(name="proxy")],
+        )
+        active = ClusterComponents(
+            namespaces=[Namespace(name="ns", pods=[stopped, pending, running])]
+        ).get_active_components()
+
+        # app=web would reach the stopped proxy and the pending pod's container;
+        # only the labels unique to the running pod are safe
+        assert self._container_targets(active) == {
+            ("ns", "pod=b", "c"),
+            ("ns", "pod=b", "proxy"),
+        }
+        assert ga_sizing.TARGET_SPACE_COUNTERS["container_scenarios"](active) == 1
+
     def test_container_scenario_avoids_selectors_of_a_disabled_pod(self):
         """The containers of a disabled pod are protected too, even when the
         containers themselves are not marked disabled."""

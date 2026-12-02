@@ -2,8 +2,13 @@
 ClusterManager unit tests
 """
 
-import pytest
 from unittest.mock import Mock, patch
+from uuid import UUID
+
+import pytest
+from kubernetes.client.models import V1ObjectMeta, V1Pod, V1PodStatus
+from kubernetes.client.rest import ApiException
+from urllib3.exceptions import ReadTimeoutError
 
 from krkn_ai.cluster import ClusterManager
 from krkn_ai.models.cluster_components import ClusterComponents, Namespace
@@ -565,11 +570,7 @@ class TestClusterManager:
 
         assert interfaces == []
 
-    def test_list_node_interfaces_uses_kubectl_and_public_image(self, cluster_manager):
-        """list_node_interfaces invokes oc debug with the public debug image."""
-        import krkn_ai.cluster.cluster_manager as cm
-
-        cm._NODE_DEBUG_BINARY = None  # force re-resolution in test
+    def test_list_node_interfaces_uses_oc_and_public_image(self, cluster_manager):
         with (
             patch(
                 "krkn_ai.cluster.cluster_manager.shutil.which",
@@ -589,50 +590,10 @@ class TestClusterManager:
         assert "node/worker-0" in cmd
         assert "chroot /host ls /sys/class/net" in cmd
         assert mock_shell.call_args.kwargs["timeout"] == 30
-
-    def test_list_node_interfaces_prefers_oc_over_kubectl(self, cluster_manager):
-        """oc is preferred when both binaries are present."""
-        import krkn_ai.cluster.cluster_manager as cm
-
-        cm._NODE_DEBUG_BINARY = None
-
-        def which_side_effect(binary):
-            return f"/usr/bin/{binary}"
-
-        with patch(
-            "krkn_ai.cluster.cluster_manager.shutil.which",
-            side_effect=which_side_effect,
-        ):
-            binary = ClusterManager._resolve_debug_binary()
-        assert binary == "oc"
-        # Reset for other tests -- second call should hit cache.
-        assert ClusterManager._resolve_debug_binary() == "oc"
-        cm._NODE_DEBUG_BINARY = None
-
-    def test_list_node_interfaces_falls_back_to_kubectl_when_oc_missing(
-        self, cluster_manager
-    ):
-        """kubectl is used when oc is unavailable."""
-        import krkn_ai.cluster.cluster_manager as cm
-
-        cm._NODE_DEBUG_BINARY = None
-
-        def which_side_effect(binary):
-            return "/usr/bin/kubectl" if binary == "kubectl" else None
-
-        with patch(
-            "krkn_ai.cluster.cluster_manager.shutil.which",
-            side_effect=which_side_effect,
-        ):
-            binary = ClusterManager._resolve_debug_binary()
-        assert binary == "kubectl"
-        cm._NODE_DEBUG_BINARY = None
+        cluster_manager.core_api.create_namespaced_pod.assert_not_called()
 
     def test_list_node_interfaces_uses_custom_image_from_env(self, cluster_manager):
         """KRKN_NODE_DEBUG_IMAGE overrides the default debug image."""
-        import krkn_ai.cluster.cluster_manager as cm
-
-        cm._NODE_DEBUG_BINARY = None
         with (
             patch(
                 "krkn_ai.cluster.cluster_manager.shutil.which",
@@ -647,36 +608,13 @@ class TestClusterManager:
         ):
             cluster_manager.list_node_interfaces("worker-0")
         assert "quay.io/example/custom:debug" in mock_shell.call_args.args[0]
-        cm._NODE_DEBUG_BINARY = None
-
-    def test_list_node_interfaces_warns_when_no_debug_binary(self, cluster_manager):
-        """Missing kubectl/oc results in empty interfaces and a warning, not an exception."""
-        import krkn_ai.cluster.cluster_manager as cm
-
-        cm._NODE_DEBUG_BINARY = None
-        with (
-            patch("krkn_ai.cluster.cluster_manager.shutil.which", return_value=None),
-            patch("krkn_ai.cluster.cluster_manager.logger") as mock_logger,
-            patch("krkn_ai.cluster.cluster_manager.run_shell") as mock_shell,
-        ):
-            result = cluster_manager.list_node_interfaces("worker-0")
-        assert result == []
-        mock_shell.assert_not_called()
-        assert any(
-            "kubectl" in str(c.args) or "oc" in str(c.args)
-            for c in mock_logger.warning.call_args_list
-        )
-        cm._NODE_DEBUG_BINARY = None
 
     def test_list_node_interfaces_respects_per_node_timeout(self, cluster_manager):
         """Per-node timeout is clamped to _NODE_INTERFACE_COMMAND_TIMEOUT."""
-        import krkn_ai.cluster.cluster_manager as cm
-
-        cm._NODE_DEBUG_BINARY = None
         with (
             patch(
                 "krkn_ai.cluster.cluster_manager.shutil.which",
-                return_value="/usr/bin/kubectl",
+                return_value="/usr/bin/oc",
             ),
             patch(
                 "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
@@ -685,18 +623,15 @@ class TestClusterManager:
             cluster_manager.list_node_interfaces("worker-0", timeout=999)
         # Clamped to the constant, not the caller's 999.
         assert mock_shell.call_args.kwargs["timeout"] == 30
-        cm._NODE_DEBUG_BINARY = None
 
     def test_list_node_interfaces_handles_timeout_gracefully(self, cluster_manager):
         """Timeout during debug command returns [] and logs a warning."""
-        import krkn_ai.cluster.cluster_manager as cm
         from krkn_ai.models.custom_errors import ShellCommandTimeoutError
 
-        cm._NODE_DEBUG_BINARY = None
         with (
             patch(
                 "krkn_ai.cluster.cluster_manager.shutil.which",
-                return_value="/usr/bin/kubectl",
+                return_value="/usr/bin/oc",
             ),
             patch(
                 "krkn_ai.cluster.cluster_manager.run_shell",
@@ -709,7 +644,6 @@ class TestClusterManager:
         assert any(
             "Timed out" in str(c.args[0]) for c in mock_logger.warning.call_args_list
         )
-        cm._NODE_DEBUG_BINARY = None
 
     def test_list_nodes_fetches_interfaces_for_all_nodes(self, cluster_manager):
         """All nodes get interfaces populated even when fetched concurrently"""
@@ -855,25 +789,99 @@ class TestClusterManager:
             "not-started": [],
         }
 
-    def test_list_node_interfaces_kubectl_uses_privileged_attach(self, cluster_manager):
-        """kubectl fallback adds --attach to capture chroot output."""
-        import krkn_ai.cluster.cluster_manager as cm
+    @pytest.mark.parametrize(
+        ("outcome", "interfaces"),
+        [
+            ("success", ["eth0"]),
+            ("failed", []),
+            ("pending-timeout", []),
+            ("log-error", []),
+            ("lost-create-response", []),
+            ("name-conflict", []),
+            ("delete-forbidden", ["eth0"]),
+        ],
+    )
+    def test_named_pod_interface_probe(self, cluster_manager, outcome, interfaces):
+        core = cluster_manager.core_api
+        core.create_namespaced_pod.return_value = V1Pod(
+            metadata=V1ObjectMeta(uid="probe-uid"), status=V1PodStatus(phase="Pending")
+        )
+        phase = {"failed": "Failed", "pending-timeout": "Pending"}.get(
+            outcome, "Succeeded"
+        )
+        core.read_namespaced_pod.return_value = V1Pod(status=V1PodStatus(phase=phase))
+        core.read_namespaced_pod_log.return_value = "eth0\nlo\nveth42\n"
+        if outcome == "log-error":
+            core.read_namespaced_pod_log.side_effect = ApiException(status=500)
+        elif outcome == "lost-create-response":
+            core.create_namespaced_pod.side_effect = ReadTimeoutError(
+                None, "/api/v1/namespaces/team-a/pods", "response timed out"
+            )
+        elif outcome == "name-conflict":
+            core.create_namespaced_pod.side_effect = ApiException(status=409)
+        elif outcome == "delete-forbidden":
+            core.delete_namespaced_pod.side_effect = ApiException(status=403)
 
-        cm._NODE_DEBUG_BINARY = None
+        elapsed = 0.0
+
+        def advance(seconds):
+            nonlocal elapsed
+            elapsed += seconds
+
         with (
+            patch("krkn_ai.cluster.cluster_manager.shutil.which", return_value=None),
+            patch("krkn_ai.cluster.cluster_manager.run_shell") as mock_shell,
             patch(
-                "krkn_ai.cluster.cluster_manager.shutil.which",
-                side_effect=lambda b: "/usr/bin/kubectl" if b == "kubectl" else None,
+                "krkn_ai.cluster.cluster_manager.list_kube_config_contexts",
+                return_value=([], {"context": {"namespace": "team-a"}}),
             ),
             patch(
-                "krkn_ai.cluster.cluster_manager.run_shell", return_value=("eth0\n", 0)
-            ) as mock_shell,
+                "krkn_ai.cluster.cluster_manager.time",
+                Mock(monotonic=lambda: elapsed, sleep=advance),
+            ),
+            patch("krkn_ai.cluster.cluster_manager.logger") as mock_logger,
+            patch.dict(
+                "os.environ", {"KRKN_NODE_DEBUG_IMAGE": "quay.io/example/tools:latest"}
+            ),
         ):
-            cluster_manager.list_node_interfaces("worker-1")
-        cmd = mock_shell.call_args.args[0]
-        assert "kubectl" in cmd
-        assert "--attach" in cmd
-        cm._NODE_DEBUG_BINARY = None
+            found = cluster_manager.list_node_interfaces("worker-0", timeout=1.25)
+            assert found == interfaces
+
+        mock_shell.assert_not_called()
+        core.list_pod_for_all_namespaces.assert_not_called()
+        create = core.create_namespaced_pod.call_args.kwargs
+        assert create["namespace"] == "team-a"
+        spec = create["body"].spec
+        assert spec.node_name == "worker-0"
+        assert spec.host_network
+        assert spec.containers[0].image == "quay.io/example/tools:latest"
+        name = create["body"].metadata.name
+        assert UUID(name.removeprefix("krkn-node-interfaces-")).version == 4
+        for call in core.read_namespaced_pod.call_args_list:
+            assert call.kwargs["name"] == name
+            assert call.kwargs["namespace"] == "team-a"
+        if outcome in ("success", "log-error", "delete-forbidden"):
+            core.read_namespaced_pod_log.assert_called_once()
+            assert core.read_namespaced_pod_log.call_args.kwargs["name"] == name
+        else:
+            core.read_namespaced_pod_log.assert_not_called()
+
+        if outcome == "pending-timeout":
+            assert elapsed == 1.25
+        delete = core.delete_namespaced_pod
+        if outcome == "name-conflict":
+            delete.assert_not_called()
+        else:
+            delete.assert_called_once()
+            assert delete.call_args.kwargs["name"] == name
+            assert delete.call_args.kwargs["namespace"] == "team-a"
+            preconditions = delete.call_args.kwargs["body"].preconditions
+            if outcome == "lost-create-response":
+                assert preconditions is None
+            else:
+                assert preconditions.uid == "probe-uid"
+        if outcome == "delete-forbidden":
+            assert mock_logger.warning.call_args.args[1:3] == ("team-a", name)
 
 
 def _http_get(path, port, scheme="HTTP"):

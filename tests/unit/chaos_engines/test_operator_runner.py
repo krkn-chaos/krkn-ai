@@ -5,23 +5,24 @@ from types import SimpleNamespace
 from unittest.mock import Mock, patch
 
 import pytest
-
+from kubernetes.client.rest import ApiException
 from kubernetes.config.config_exception import ConfigException
 
+from krkn_ai.chaos_engines.cancellation import (
+    CANCELLATION_EVENT,
+    CancellationRequested,
+    handle_cancellation_signals,
+)
 from krkn_ai.chaos_engines.operator_runner import (
     API_REQUEST_TIMEOUT,
     DEFAULT_CANCEL_GRACE_SECONDS,
-    ChildIdentityChangedError,
-    ChildStopUnconfirmedError,
     GROUP,
-    OperatorEnv,
     PLURAL,
     VERSION,
+    ChildIdentityChangedError,
+    ChildStopUnconfirmedError,
+    OperatorEnv,
     OperatorExecutor,
-)
-from krkn_ai.chaos_engines.cancellation import (
-    CANCELLATION_EVENT,
-    handle_cancellation_signals,
 )
 from krkn_ai.models.cluster_components import (
     ClusterComponents,
@@ -585,7 +586,8 @@ class TestOperatorExecutorScenarioRun:
 
         CANCELLATION_EVENT.clear()
 
-    def test_parent_cancel_patches_child_and_waits_for_cancelled_phase(self):
+    @pytest.fixture
+    def parent_executor(self):
         executor = OperatorExecutor.__new__(OperatorExecutor)
         executor.env = SimpleNamespace(
             namespace="krkn-operator",
@@ -596,29 +598,101 @@ class TestOperatorExecutorScenarioRun:
             cancel_grace_seconds=DEFAULT_CANCEL_GRACE_SECONDS,
         )
         executor.co = Mock()
+        executor.poll_interval = 0
+        executor._timed_out = False
+        executor._cancellation_observed = False
+        executor._parent_identity_lost = False
+        executor._parent_deletion_observed = False
+        executor._parent_monitor_stop = threading.Event()
+        executor._parent_monitor_thread = None
+        with handle_cancellation_signals():
+            try:
+                yield executor
+            finally:
+                executor.stop_parent_monitor()
+
+    @pytest.mark.parametrize("during_build", [False, True], ids=["before", "during"])
+    def test_parent_deletion_prevents_submitting_first_child(
+        self, parent_executor, during_build
+    ):
+        executor = parent_executor
+        deleting_parent = {
+            "metadata": {
+                "uid": "run-uid",
+                "deletionTimestamp": "2026-12-02T10:00:00Z",
+            },
+            "spec": {"cancelRequested": False},
+            "status": {"phase": "Running"},
+        }
+        executor.co.get_namespaced_custom_object.return_value = (
+            {"metadata": {"uid": "run-uid"}} if during_build else deleting_parent
+        )
+
+        def build_child(*_args):
+            if during_build:
+                executor.co.get_namespaced_custom_object.return_value = deleting_parent
+                executor.start_parent_monitor()
+                assert CANCELLATION_EVENT.wait(timeout=2)
+            return {}
+
+        with (
+            patch.object(executor, "_to_scenariorun", side_effect=build_child),
+            pytest.raises(CancellationRequested),
+        ):
+            executor.execute(object(), generation_id=1, scenario_id=1)
+
+        executor.co.create_namespaced_custom_object.assert_not_called()
+        assert CANCELLATION_EVENT.is_set()
+        assert executor._cancellation_observed is True
+
+    @pytest.mark.parametrize("child_disappears", [False, True], ids=["terminal", "404"])
+    @pytest.mark.parametrize(
+        "parent",
+        [
+            {
+                "metadata": {"uid": "run-uid"},
+                "spec": {"cancelRequested": True},
+                "status": {"phase": "Cancelling"},
+            },
+            {
+                "metadata": {
+                    "uid": "run-uid",
+                    "deletionTimestamp": "2026-12-02T10:00:00Z",
+                },
+                "spec": {"cancelRequested": False},
+                "status": {"phase": "Running"},
+            },
+        ],
+        ids=["explicit-cancel", "parent-deleting"],
+    )
+    def test_parent_stop_intent_patches_child_before_terminal_status_or_disappearance(
+        self, parent_executor, parent, child_disappears
+    ):
+        executor = parent_executor
+        missing_child = ApiException(status=404)
         executor.active_child = {"name": "scenario-run", "uid": "child-uid"}
         executor.co.get_namespaced_custom_object_status.side_effect = [
             {
                 "metadata": {"uid": "child-uid", "resourceVersion": "rv-running"},
                 "status": {"phase": "Running"},
             },
-            {
+            missing_child
+            if child_disappears
+            else {
                 "metadata": {"uid": "child-uid", "resourceVersion": "rv-cancelled"},
                 "status": {"phase": "Cancelled"},
             },
         ]
-        executor.co.get_namespaced_custom_object.return_value = {
-            "metadata": {"uid": "run-uid"},
-            "spec": {"cancelRequested": True},
-            "status": {"phase": "Cancelling"},
-        }
-        executor.poll_interval = 0
-        executor._timed_out = False
-        executor._cancellation_observed = False
-        executor._parent_identity_lost = False
-        CANCELLATION_EVENT.clear()
-
-        assert executor._poll_until_terminal("scenario-run") == "Cancelled"
+        executor.co.get_namespaced_custom_object.return_value = parent
+        if not child_disappears:
+            assert executor._poll_until_terminal("scenario-run") == "Cancelled"
+        elif parent["metadata"].get("deletionTimestamp"):
+            with pytest.raises(CancellationRequested):
+                executor._poll_until_terminal("scenario-run")
+        else:
+            with pytest.raises(ApiException) as exc_info:
+                executor._poll_until_terminal("scenario-run")
+            assert exc_info.value is missing_child
 
         executor.co.patch_namespaced_custom_object.assert_called_once_with(
             GROUP,
@@ -634,7 +708,41 @@ class TestOperatorExecutorScenarioRun:
         )
         assert executor._cancellation_observed is True
 
-        CANCELLATION_EVENT.clear()
+    @pytest.mark.parametrize(
+        ("metadata", "expected_error"),
+        [
+            pytest.param(
+                {"uid": "run-uid", "deletionTimestamp": "2026-12-02T10:00:00Z"},
+                CancellationRequested,
+                id="deleting-parent",
+            ),
+            pytest.param(
+                {
+                    "uid": "replacement-uid",
+                    "deletionTimestamp": "2026-12-02T10:00:00Z",
+                },
+                ApiException,
+                id="deleting-replacement",
+            ),
+            pytest.param({"uid": "run-uid"}, ApiException, id="live-parent"),
+        ],
+    )
+    def test_child_disappears_before_parent_intent_is_polled(
+        self, parent_executor, metadata, expected_error
+    ):
+        executor = parent_executor
+        missing_child = ApiException(status=404)
+        executor.co.get_namespaced_custom_object_status.side_effect = missing_child
+        executor.co.get_namespaced_custom_object.return_value = {"metadata": metadata}
+        # A signal may arrive before the runner learns why the child disappeared.
+        signal.getsignal(signal.SIGTERM)(signal.SIGTERM, None)
+
+        with pytest.raises(expected_error) as exc_info:
+            executor._poll_until_terminal("scenario-run")
+
+        if expected_error is ApiException:
+            assert exc_info.value is missing_child
+        executor.co.patch_namespaced_custom_object.assert_not_called()
 
     @pytest.mark.parametrize("patch_fails", [False, True])
     @pytest.mark.parametrize(

@@ -3,6 +3,7 @@ Crossover operation tests
 """
 
 import copy
+import shlex
 from unittest.mock import patch
 
 import pytest
@@ -327,10 +328,12 @@ class TestCrossover:
                 for child in children
             ]
 
-        assert '--namespace "b"' in commands[0]
-        assert '--pod-name "replacement-b"' in commands[0]
-        assert '--namespace "a"' in commands[1]
-        assert '--pod-name "replacement-a"' in commands[1]
+        tokens_0 = shlex.split(commands[0])
+        tokens_1 = shlex.split(commands[1])
+        assert tokens_0[tokens_0.index("--namespace") + 1] == "b"
+        assert tokens_0[tokens_0.index("--pod-name") + 1] == "replacement-b"
+        assert tokens_1[tokens_1.index("--namespace") + 1] == "a"
+        assert tokens_1[tokens_1.index("--pod-name") + 1] == "replacement-a"
         children[0].pod_name.value = "changed"
         assert parents[1].pod_name.value == "old-b"
         assert children[1].pod_name.value == "old-a"
@@ -424,11 +427,16 @@ class TestCrossover:
             child_b, minimal_config, KrknRunnerType.CLI_RUNNER
         )
 
-        assert '--traffic-type "egress"' in command_a
-        assert '--node-name "node-b"' in command_a
-        assert "latency: 222ms" in command_a
-        assert "--target-node-interface" not in command_a
-        assert '--traffic-type "ingress"' in command_b
-        assert '--target-node-interface "{node-a: [eth-a]}"' in command_b
-        assert "latency: 111ms" in command_b
-        assert "--node-name" not in command_b
+        tokens_a = shlex.split(command_a)
+        tokens_b = shlex.split(command_b)
+        assert tokens_a[tokens_a.index("--traffic-type") + 1] == "egress"
+        assert tokens_a[tokens_a.index("--node-name") + 1] == "node-b"
+        assert "latency: 222ms" in tokens_a[tokens_a.index("--egress") + 1]
+        assert "--target-node-interface" not in tokens_a
+        assert tokens_b[tokens_b.index("--traffic-type") + 1] == "ingress"
+        assert (
+            tokens_b[tokens_b.index("--target-node-interface") + 1]
+            == "{node-a: [eth-a]}"
+        )
+        assert "latency: 111ms" in tokens_b[tokens_b.index("--network-params") + 1]
+        assert "--node-name" not in tokens_b

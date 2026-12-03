@@ -264,6 +264,39 @@ class TestGenerationsReporter:
             ]
 
     @pytest.mark.parametrize("fmt", ["yaml", "json"])
+    def test_best_scenarios_nested_composite_includes_all_children(
+        self, temp_output_dir, mock_command_run_result, fmt
+    ):
+        def dummy(end):
+            return DummyScenario(
+                cluster_components=ClusterComponents(),
+                end=DummyEndParameter(value=end),
+            )
+
+        mock_command_run_result.scenario = CompositeScenario(
+            scenario_a=CompositeScenario(
+                scenario_a=dummy(3),
+                scenario_b=dummy(5),
+                dependency=CompositeDependency.B_ON_A,
+            ),
+            scenario_b=dummy(11),
+            dependency=CompositeDependency.A_ON_B,
+        )
+        reporter = GenerationsReporter(output_dir=temp_output_dir, format=fmt)
+        reporter.save_best_generations([mock_command_run_result])
+        loader = json.load if fmt == "json" else yaml.safe_load
+        with (Path(temp_output_dir) / "reports" / f"best_scenarios.{fmt}").open() as f:
+            scenario = loader(f)[0]["scenario"]
+
+        inner = scenario["scenario_a"]
+        assert inner["name"] == "composite-scenario"
+        assert inner["dependency"] == CompositeDependency.B_ON_A.value
+        assert [
+            inner[c]["parameters"][0]["value"] for c in ("scenario_a", "scenario_b")
+        ] == [3, 5]
+        assert scenario["scenario_b"]["parameters"][0]["value"] == 11
+
+    @pytest.mark.parametrize("fmt", ["yaml", "json"])
     def test_save_best_generations_without_scenario_parameters(
         self, temp_output_dir, genetic_algorithm, mock_command_run_result, fmt
     ):

@@ -388,6 +388,19 @@ class TestClusterManager:
         snapshot = cluster_manager._pod_snapshot["ns"]
         assert [pod.metadata.name for pod in snapshot] == ["running"]
 
+    def test_list_pods_keeps_containers_when_container_statuses_are_missing(
+        self, cluster_manager
+    ):
+        """A Running pod without a container status list has an unknown container
+        state, so its containers are kept rather than marked as not running."""
+        pod = self._pod_with_phase("running", "Running")
+        pod.status.container_statuses = None
+        cluster_manager.core_api.list_namespaced_pod.return_value.items = [pod]
+
+        pods = cluster_manager.list_pods(Namespace(name="ns"))
+
+        assert [(c.name, c.status) for c in pods[0].containers] == [("main", True)]
+
     def test_list_containers_sets_status_from_container_state(self, cluster_manager):
         def container(name):
             c = Mock()

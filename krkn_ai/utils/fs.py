@@ -160,7 +160,15 @@ def _union_by_name(existing: list, discovered: list) -> list:
         if current is None:
             by_name[item.name] = item
         elif isinstance(current, (Node, Pod)):
+            recovered = isinstance(current, Node) and item.status and not current.status
             current.status = item.status
+            if recovered:
+                # A node discovered while down was saved with no interfaces and
+                # no free cpu or memory, because none are read from a node that
+                # is down. Take the fresh values now that it is up.
+                current.interfaces = item.interfaces
+                current.free_cpu = item.free_cpu
+                current.free_mem = item.free_mem
             if isinstance(current, Pod):
                 fresh = {c.name: c.status for c in item.containers}
                 for container in current.containers:

@@ -562,6 +562,44 @@ class TestSaveDiscovery:
             ("n2", False),
         ]
 
+    def test_merge_gives_a_recovered_node_its_fresh_interfaces_and_resources(self):
+        """A node saved while down has no interfaces and no free cpu or memory, so
+        once it is up again it takes the values that were just discovered."""
+        existing = ClusterComponents(
+            nodes=[
+                Node(name="n1", status=False, interfaces=[], free_cpu=-1, free_mem=-1),
+                Node(name="n2", interfaces=["eth0"], free_cpu=2, free_mem=4),
+            ]
+        )
+        discovered = ClusterComponents(
+            nodes=[
+                Node(
+                    name="n1",
+                    interfaces=["eth0", "eth1"],
+                    free_cpu=3,
+                    free_mem=8,
+                ),
+                Node(name="n2", status=False, interfaces=[], free_cpu=-1, free_mem=-1),
+            ]
+        )
+
+        merged = merge_components(existing, discovered)
+
+        n1, n2 = merged.nodes
+        assert (n1.status, n1.interfaces, n1.free_cpu, n1.free_mem) == (
+            True,
+            ["eth0", "eth1"],
+            3,
+            8,
+        )
+        # A node that went down keeps the values it had when it was up
+        assert (n2.status, n2.interfaces, n2.free_cpu, n2.free_mem) == (
+            False,
+            ["eth0"],
+            2,
+            4,
+        )
+
     def test_merge_preserves_component_edits_and_adds_new(self, tmp_path):
         """Preserves per-component edits and adds new components on merge."""
         path = str(tmp_path / "krkn-ai.yaml")

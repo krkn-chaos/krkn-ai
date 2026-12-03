@@ -259,7 +259,7 @@ class ClusterManager:
                         labels[label_key] = label_value
             pod_component.labels = labels
             pod_component.containers = self.list_containers(
-                pod.spec, (pod.status.container_statuses or []) if pod.status else []
+                pod.spec, pod.status.container_statuses if pod.status else None
             )
             pod_list.append(pod_component)
 

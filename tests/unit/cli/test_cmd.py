@@ -404,6 +404,137 @@ class TestRunCommand:
         engine.save.assert_called_once()
         engine.stop_cancellation_monitor.assert_called_once()
 
+    def test_run_fails_when_kubeconfig_override_is_missing(self, tmp_path):
+        """run -k with a missing kubeconfig path must fail fast before starting."""
+        config_kubeconfig = tmp_path / "config-kubeconfig"
+        config_kubeconfig.write_text("apiVersion: v1\n")
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.dump(
+                {
+                    "kubeconfig_file_path": str(config_kubeconfig),
+                    "fitness_function": {"query": "up"},
+                    "cluster_components": {"namespaces": [], "nodes": []},
+                }
+            )
+        )
+        missing_kubeconfig = str(tmp_path / "typo-kubeconfig")
+
+        with (
+            patch("krkn_ai.cli.cmd.GeneticAlgorithm") as mock_ga_class,
+            patch("krkn_ai.cli.cmd.get_logger") as mock_get_logger,
+        ):
+            mock_logger = Mock()
+            mock_get_logger.return_value = mock_logger
+
+            result = CliRunner().invoke(
+                main,
+                [
+                    "run",
+                    "--config",
+                    str(config_path),
+                    "--output",
+                    str(tmp_path / "out"),
+                    "-k",
+                    missing_kubeconfig,
+                ],
+            )
+
+        assert result.exit_code != 0
+        mock_ga_class.assert_not_called()
+        mock_logger.error.assert_called_once()
+        error_text = str(mock_logger.error.call_args)
+        assert "Kubeconfig file not found" in error_text
+        assert missing_kubeconfig in error_text
+
+    @pytest.mark.parametrize(
+        "env_value_kind",
+        ["stale", "multi"],
+    )
+    def test_run_ignores_non_file_env_kubeconfig_when_flag_omitted(
+        self, tmp_path, env_value_kind
+    ):
+        """Stale or multi-file KUBECONFIG env var falls back to YAML when -k is omitted."""
+        config_kubeconfig = tmp_path / "config-kubeconfig"
+        config_kubeconfig.write_text("apiVersion: v1\n")
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.dump(
+                {
+                    "kubeconfig_file_path": str(config_kubeconfig),
+                    "fitness_function": {"query": "up"},
+                    "cluster_components": {"namespaces": [], "nodes": []},
+                }
+            )
+        )
+        if env_value_kind == "stale":
+            env_kubeconfig = str(tmp_path / "stale-kubeconfig")
+        else:
+            extra_kc = tmp_path / "extra-kubeconfig"
+            extra_kc.write_text("apiVersion: v1\n")
+            env_kubeconfig = f"{config_kubeconfig}{os.pathsep}{extra_kc}"
+
+        with (
+            patch.dict(os.environ, {"KUBECONFIG": env_kubeconfig}),
+            patch("krkn_ai.cli.cmd.GeneticAlgorithm") as mock_ga_class,
+        ):
+            mock_ga_class.return_value = Mock()
+            result = CliRunner().invoke(
+                main,
+                [
+                    "run",
+                    "--config",
+                    str(config_path),
+                    "--output",
+                    str(tmp_path / "out"),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        mock_ga_class.assert_called_once()
+        assert mock_ga_class.call_args.kwargs["config"].kubeconfig_file_path == str(
+            config_kubeconfig
+        )
+
+    def test_run_uses_existing_env_kubeconfig_when_flag_omitted(self, tmp_path):
+        """A single existing KUBECONFIG env var still overrides YAML when -k is omitted."""
+        config_kubeconfig = tmp_path / "config-kubeconfig"
+        config_kubeconfig.write_text("apiVersion: v1\n")
+        env_kubeconfig = tmp_path / "env-kubeconfig"
+        env_kubeconfig.write_text("apiVersion: v1\n")
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.dump(
+                {
+                    "kubeconfig_file_path": str(config_kubeconfig),
+                    "fitness_function": {"query": "up"},
+                    "cluster_components": {"namespaces": [], "nodes": []},
+                }
+            )
+        )
+
+        with (
+            patch.dict(os.environ, {"KUBECONFIG": str(env_kubeconfig)}),
+            patch("krkn_ai.cli.cmd.GeneticAlgorithm") as mock_ga_class,
+        ):
+            mock_ga_class.return_value = Mock()
+            result = CliRunner().invoke(
+                main,
+                [
+                    "run",
+                    "--config",
+                    str(config_path),
+                    "--output",
+                    str(tmp_path / "out"),
+                ],
+            )
+
+        assert result.exit_code == 0, result.output
+        mock_ga_class.assert_called_once()
+        assert mock_ga_class.call_args.kwargs["config"].kubeconfig_file_path == str(
+            env_kubeconfig
+        )
+
 
 class TestDiscoverCommand:
     """Test core behavior of discover command"""

@@ -426,6 +426,52 @@ class TestReadConfigValidation:
             read_config_from_file(config_file)
 
 
+class TestReadConfigKubeconfig:
+    def _write_config(self, path, kubeconfig_path):
+        config = {
+            "kubeconfig_file_path": kubeconfig_path,
+            "fitness_function": {"query": "up"},
+            "cluster_components": {"namespaces": [], "nodes": []},
+        }
+        with open(path, "w") as f:
+            yaml.dump(config, f)
+
+    def test_missing_kubeconfig_override_raises(self, tmp_path):
+        """Passing a non-existent -k kubeconfig path must fail rather than fall back."""
+        config_kubeconfig = tmp_path / "config-kubeconfig"
+        config_kubeconfig.write_text("apiVersion: v1\n")
+        config_file = str(tmp_path / "config.yaml")
+        self._write_config(config_file, str(config_kubeconfig))
+
+        missing_kubeconfig = str(tmp_path / "typo-kubeconfig")
+        with pytest.raises(ValueError, match="Kubeconfig file not found") as exc_info:
+            read_config_from_file(config_file, kubeconfig=missing_kubeconfig)
+        assert missing_kubeconfig in str(exc_info.value)
+
+    def test_existing_kubeconfig_override_replaces_config_value(self, tmp_path):
+        """An existing -k kubeconfig path overrides kubeconfig_file_path from config."""
+        config_kubeconfig = tmp_path / "config-kubeconfig"
+        config_kubeconfig.write_text("apiVersion: v1\n")
+        override_kubeconfig = tmp_path / "override-kubeconfig"
+        override_kubeconfig.write_text("apiVersion: v1\n")
+        config_file = str(tmp_path / "config.yaml")
+        self._write_config(config_file, str(config_kubeconfig))
+
+        result = read_config_from_file(config_file, kubeconfig=str(override_kubeconfig))
+        assert result.kubeconfig_file_path == str(override_kubeconfig)
+
+    @pytest.mark.parametrize("kubeconfig", [None, ""])
+    def test_no_or_empty_kubeconfig_uses_config_value(self, tmp_path, kubeconfig):
+        """When -k is omitted or empty, kubeconfig_file_path from the config file is used."""
+        config_kubeconfig = tmp_path / "config-kubeconfig"
+        config_kubeconfig.write_text("apiVersion: v1\n")
+        config_file = str(tmp_path / "config.yaml")
+        self._write_config(config_file, str(config_kubeconfig))
+
+        result = read_config_from_file(config_file, kubeconfig=kubeconfig)
+        assert result.kubeconfig_file_path == str(config_kubeconfig)
+
+
 KUBECONFIG = "/tmp/kubeconfig"
 
 

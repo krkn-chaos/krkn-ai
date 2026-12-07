@@ -48,7 +48,9 @@ def read_config_from_file(
             f"but found {type(config).__name__}."
         )
 
-    if kubeconfig is not None and kubeconfig != "" and os.path.exists(kubeconfig):
+    if kubeconfig is not None and kubeconfig != "":
+        if not os.path.exists(kubeconfig):
+            raise ValueError(f"Kubeconfig file not found: {kubeconfig}")
         config["kubeconfig_file_path"] = kubeconfig
 
     return parse_config(config, param)

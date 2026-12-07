@@ -8,6 +8,7 @@ from urllib3.exceptions import MaxRetryError
 from krkn_ai.constants import STATUS_CANCELLED, STATUS_STARTED, STATUS_FAILED
 
 import click
+from click.core import ParameterSource
 from pydantic import ValidationError
 from krkn_ai.utils.logger import init_logger, get_logger
 
@@ -144,9 +145,24 @@ def run(
         logger.error("Config file not found.")
         sys.exit(1)
 
+    kubeconfig_source = ctx.get_parameter_source("kubeconfig")
+    ignored_env_kubeconfig = (
+        kubeconfig_source == ParameterSource.ENVIRONMENT
+        and bool(kubeconfig)
+        and not os.path.exists(kubeconfig)
+    )
+    effective_kubeconfig = None if ignored_env_kubeconfig else kubeconfig
+
     try:
-        parsed_config = read_config_from_file(config, param, kubeconfig)
+        parsed_config = read_config_from_file(config, param, effective_kubeconfig)
         logger.info("Initialized config: %s", config)
+        if ignored_env_kubeconfig:
+            logger.warning(
+                "Ignoring KUBECONFIG environment value %s; "
+                "using kubeconfig from config file: %s",
+                kubeconfig,
+                parsed_config.kubeconfig_file_path,
+            )
     except KeyError as err:
         logger.error("Unable to parse config file due to missing key: %s", err)
         sys.exit(1)

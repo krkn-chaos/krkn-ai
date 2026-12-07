@@ -447,14 +447,57 @@ class TestRunCommand:
         assert "Kubeconfig file not found" in error_text
         assert missing_kubeconfig in error_text
 
+    def test_run_fails_when_kubeconfig_override_is_directory(self, tmp_path):
+        """run -k pointing to a directory must fail fast before starting."""
+        config_kubeconfig = tmp_path / "config-kubeconfig"
+        config_kubeconfig.write_text("apiVersion: v1\n")
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            yaml.dump(
+                {
+                    "kubeconfig_file_path": str(config_kubeconfig),
+                    "fitness_function": {"query": "up"},
+                    "cluster_components": {"namespaces": [], "nodes": []},
+                }
+            )
+        )
+        kubeconfig_dir = str(tmp_path)
+
+        with (
+            patch("krkn_ai.cli.cmd.GeneticAlgorithm") as mock_ga_class,
+            patch("krkn_ai.cli.cmd.get_logger") as mock_get_logger,
+        ):
+            mock_logger = Mock()
+            mock_get_logger.return_value = mock_logger
+
+            result = CliRunner().invoke(
+                main,
+                [
+                    "run",
+                    "--config",
+                    str(config_path),
+                    "--output",
+                    str(tmp_path / "out"),
+                    "-k",
+                    kubeconfig_dir,
+                ],
+            )
+
+        assert result.exit_code != 0
+        mock_ga_class.assert_not_called()
+        mock_logger.error.assert_called_once()
+        error_text = str(mock_logger.error.call_args)
+        assert "Kubeconfig file not found" in error_text
+        assert kubeconfig_dir in error_text
+
     @pytest.mark.parametrize(
         "env_value_kind",
-        ["stale", "multi"],
+        ["stale", "multi", "dir"],
     )
     def test_run_ignores_non_file_env_kubeconfig_when_flag_omitted(
         self, tmp_path, env_value_kind
     ):
-        """Stale or multi-file KUBECONFIG env var falls back to YAML when -k is omitted."""
+        """Stale, multi-file, or directory KUBECONFIG env var falls back to YAML when -k is omitted."""
         config_kubeconfig = tmp_path / "config-kubeconfig"
         config_kubeconfig.write_text("apiVersion: v1\n")
         config_path = tmp_path / "config.yaml"
@@ -469,6 +512,8 @@ class TestRunCommand:
         )
         if env_value_kind == "stale":
             env_kubeconfig = str(tmp_path / "stale-kubeconfig")
+        elif env_value_kind == "dir":
+            env_kubeconfig = str(tmp_path)
         else:
             extra_kc = tmp_path / "extra-kubeconfig"
             extra_kc.write_text("apiVersion: v1\n")

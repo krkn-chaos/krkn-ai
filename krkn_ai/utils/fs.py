@@ -49,7 +49,7 @@ def read_config_from_file(
         )
 
     if kubeconfig is not None and kubeconfig != "":
-        if not os.path.exists(kubeconfig):
+        if not os.path.isfile(kubeconfig):
             raise ValueError(f"Kubeconfig file not found: {kubeconfig}")
         config["kubeconfig_file_path"] = kubeconfig
 

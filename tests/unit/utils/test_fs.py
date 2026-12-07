@@ -448,6 +448,18 @@ class TestReadConfigKubeconfig:
             read_config_from_file(config_file, kubeconfig=missing_kubeconfig)
         assert missing_kubeconfig in str(exc_info.value)
 
+    def test_directory_kubeconfig_override_raises(self, tmp_path):
+        """Passing a directory as -k kubeconfig must fail rather than fall back."""
+        config_kubeconfig = tmp_path / "config-kubeconfig"
+        config_kubeconfig.write_text("apiVersion: v1\n")
+        config_file = str(tmp_path / "config.yaml")
+        self._write_config(config_file, str(config_kubeconfig))
+
+        kubeconfig_dir = str(tmp_path)
+        with pytest.raises(ValueError, match="Kubeconfig file not found") as exc_info:
+            read_config_from_file(config_file, kubeconfig=kubeconfig_dir)
+        assert kubeconfig_dir in str(exc_info.value)
+
     def test_existing_kubeconfig_override_replaces_config_value(self, tmp_path):
         """An existing -k kubeconfig path overrides kubeconfig_file_path from config."""
         config_kubeconfig = tmp_path / "config-kubeconfig"

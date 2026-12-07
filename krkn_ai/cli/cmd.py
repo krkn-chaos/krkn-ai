@@ -149,7 +149,7 @@ def run(
     ignored_env_kubeconfig = (
         kubeconfig_source == ParameterSource.ENVIRONMENT
         and bool(kubeconfig)
-        and not os.path.exists(kubeconfig)
+        and not os.path.isfile(kubeconfig)
     )
     effective_kubeconfig = None if ignored_env_kubeconfig else kubeconfig
 

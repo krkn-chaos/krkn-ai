@@ -156,6 +156,19 @@ class TestFitnessFunction:
         with pytest.raises(ValidationError, match="at least one fitness function"):
             FitnessFunction()
 
+    def test_fitness_function_rejects_duplicate_item_ids(self):
+        """Duplicate IDs would collapse per-query fitness scores during reporting."""
+        with pytest.raises(
+            ValidationError,
+            match=r"Duplicate fitness item ID found: 7",
+        ):
+            FitnessFunction(
+                items=[
+                    FitnessFunctionItem(id=7, query="up"),
+                    FitnessFunctionItem(id=7, query="sum(up)"),
+                ]
+            )
+
     def test_fitness_function_item_weight_validation(self):
         """Weights are non-negative coefficients, not percentages."""
         # Valid weights

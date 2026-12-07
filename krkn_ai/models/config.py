@@ -237,6 +237,26 @@ class FitnessFunction(BaseModel):
             raise ValueError(
                 "Please define at least one fitness function in query or items."
             )
+
+        return self
+
+    @model_validator(mode="after")
+    def validate_unique_item_ids(self):
+        """Each fitness item ID must be unique for score attribution."""
+        seen_ids = set()
+        duplicate_ids = set()
+        for item in self.items:
+            if item.id in seen_ids:
+                duplicate_ids.add(item.id)
+            seen_ids.add(item.id)
+
+        if duplicate_ids:
+            duplicate_ids = sorted(duplicate_ids)
+            formatted_ids = ", ".join(str(item_id) for item_id in duplicate_ids)
+            raise ValueError(
+                f"Duplicate fitness item {'ID' if len(duplicate_ids) == 1 else 'IDs'} found: {formatted_ids}. "
+                "Each fitness item must have a unique ID."
+            )
         return self
 
 

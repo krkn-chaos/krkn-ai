@@ -177,6 +177,31 @@ class TestFitnessFunction:
         item3 = FitnessFunctionItem(query="test3")
         assert item1.id < item2.id < item3.id
 
+    def test_fitness_function_generated_id_avoids_explicit_id(self, monkeypatch):
+        """An auto-assigned ID must not collide with one supplied in config."""
+        monkeypatch.setattr("krkn_ai.models.config.auto_id", iter([0, 1]))
+        fitness_function = FitnessFunction(
+            items=[
+                {"id": 0, "query": "up"},
+                {"query": "sum(up)"},
+            ]
+        )
+
+        assert [item.id for item in fitness_function.items] == [0, 1]
+
+    def test_fitness_function_repairs_generated_model_id_collision(self, monkeypatch):
+        """A generated model ID that collides with an explicit one is reassigned."""
+        monkeypatch.setattr("krkn_ai.models.config.auto_id", iter([0, 1]))
+        generated_item = FitnessFunctionItem(query="sum(up)")
+        fitness_function = FitnessFunction(
+            items=[
+                FitnessFunctionItem(id=0, query="up"),
+                generated_item,
+            ]
+        )
+
+        assert [item.id for item in fitness_function.items] == [0, 1]
+
 
 class TestHealthCheckConfig:
     """Test HealthCheckConfig model"""

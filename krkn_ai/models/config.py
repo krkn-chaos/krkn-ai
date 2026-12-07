@@ -163,6 +163,55 @@ class FitnessFunction(BaseModel):
     include_health_check_response_time: bool = True
     items: List[FitnessFunctionItem] = []
 
+    @model_validator(mode="before")
+    @classmethod
+    def assign_missing_item_ids(cls, value):
+        """Assign missing IDs before Pydantic creates the item models."""
+        if not isinstance(value, dict) or not isinstance(
+            value.get("items"), (list, tuple)
+        ):
+            return value
+
+        items = list(value["items"])
+        used_ids = set()
+        for item in items:
+            if isinstance(item, dict) and "id" in item:
+                try:
+                    used_ids.add(int(item["id"]))
+                except (TypeError, ValueError, OverflowError):
+                    # Ignoring here so that FitnessFunctionItem reports invalid ID values.
+                    pass
+            elif (
+                isinstance(item, FitnessFunctionItem)
+                and "id" in item.model_fields_set
+            ):
+                used_ids.add(item.id)
+
+        assigned_items = []
+
+        def next_unused_id():
+            item_id = next(auto_id)
+            while item_id in used_ids:
+                item_id = next(auto_id)
+            used_ids.add(item_id)
+            return item_id
+
+        for item in items:
+            if isinstance(item, dict):
+                if "id" not in item:
+                    item = {**item, "id": next_unused_id()}
+            # Prebuilt items already have an ID; updating it here only if it
+            # conflicts with a manually set ID.
+            elif isinstance(item, FitnessFunctionItem):
+                if "id" not in item.model_fields_set:
+                    if item.id in used_ids:
+                        item = item.model_copy(update={"id": next_unused_id()})
+                    else:
+                        used_ids.add(item.id)
+            assigned_items.append(item)
+
+        return {**value, "items": assigned_items}
+
     @property
     def scoring_items(self) -> List[FitnessFunctionItem]:
         """Return the active queries without changing the supplied config."""

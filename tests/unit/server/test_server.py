@@ -1005,6 +1005,9 @@ def test_config_validation_resolves_parameters_like_runtime(
         ".us-east-1.elb.amazonaws.com:8080"
     )
     config = minimal_config.model_dump(mode="json")
+    kubeconfig_file = tmp_path / "kubeconfig"
+    kubeconfig_file.touch()
+    config["kubeconfig_file_path"] = str(kubeconfig_file)
     config.pop("parameters")
     config["health_checks"] = {
         "applications": [{"name": "cart", "url": "$HOST/cart/health"}]

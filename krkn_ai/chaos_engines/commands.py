@@ -1,3 +1,4 @@
+import os
 import shlex
 
 from krkn_ai.models.app import KrknRunnerType
@@ -24,7 +25,7 @@ def build_scenario_command(
         command = PODMAN_TEMPLATE.format(
             wait_duration=scenario.scenario_wait_duration(config.wait_duration),
             env_list=env_list,
-            kubeconfig=config.kubeconfig_file_path,
+            kubeconfig=shlex.quote(os.path.abspath(config.kubeconfig_file_path)),
             image=scenario.krknhub_image,
         )
         return command
@@ -37,7 +38,7 @@ def build_scenario_command(
         command = KRKNCTL_TEMPLATE.format(
             wait_duration=scenario.scenario_wait_duration(config.wait_duration),
             env_list=env_list,
-            kubeconfig=config.kubeconfig_file_path,
+            kubeconfig=shlex.quote(config.kubeconfig_file_path),
             name=scenario.krknctl_name,
         )
         return command

@@ -1,15 +1,14 @@
-"""
-Elasticsearch settings injected into scenario commands
-"""
+"""Tests for scenario runner command arguments."""
 
 import shlex
 
 import pytest
 
-from krkn_ai.chaos_engines.commands import inject_es_config
+from krkn_ai.chaos_engines.commands import build_scenario_command, inject_es_config
 from krkn_ai.models.app import KrknRunnerType
 from krkn_ai.models.cluster_components import ClusterComponents
 from krkn_ai.models.config import ConfigFile, ElasticConfig, FitnessFunction
+from krkn_ai.models.scenario.scenario_dummy import DummyScenario
 
 
 def _config(username: str = "krkn", password: str = "s3cret") -> ConfigFile:
@@ -43,6 +42,22 @@ def _es_settings(command: str, runner_type: KrknRunnerType) -> dict:
 
 
 RUNNERS = [KrknRunnerType.CLI_RUNNER, KrknRunnerType.HUB_RUNNER]
+
+
+@pytest.mark.parametrize("runner_type", RUNNERS)
+def test_scenario_command_preserves_kubeconfig_path(tmp_path, monkeypatch, runner_type):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    config.kubeconfig_file_path = "team config.yaml"
+    scenario = DummyScenario(cluster_components=config.cluster_components)
+    command = build_scenario_command(scenario, config, runner_type)
+    argv = shlex.split(inject_es_config(command, config, runner_type, False))
+
+    if runner_type == KrknRunnerType.HUB_RUNNER:
+        mount = argv[argv.index("-v") + 1]
+        assert mount == f"{tmp_path / 'team config.yaml'}:/home/krkn/.kube/config:Z"
+    else:
+        assert argv[argv.index("--kubeconfig") + 1] == "team config.yaml"
 
 
 @pytest.mark.parametrize("runner_type", RUNNERS)

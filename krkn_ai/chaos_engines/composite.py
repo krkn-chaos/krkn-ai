@@ -1,5 +1,6 @@
 import json
 import os
+import shlex
 import tempfile
 
 from krkn_ai.models.scenario.base import (
@@ -34,8 +35,8 @@ def build_graph_command(
     logger.info("Created scenario json in path: %s", json_file)
 
     command = KRKNCTL_GRAPH_RUN_TEMPLATE.format(
-        path=json_file,
-        kubeconfig=kubeconfig_path,
+        path=shlex.quote(json_file),
+        kubeconfig=shlex.quote(kubeconfig_path),
     )
     return command
 

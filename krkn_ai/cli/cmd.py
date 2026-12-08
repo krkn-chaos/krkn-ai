@@ -8,7 +8,6 @@ from urllib3.exceptions import MaxRetryError
 from krkn_ai.constants import STATUS_CANCELLED, STATUS_STARTED, STATUS_FAILED
 
 import click
-from click.core import ParameterSource
 from pydantic import ValidationError
 from krkn_ai.utils.logger import init_logger, get_logger
 
@@ -22,7 +21,11 @@ from krkn_ai.models.custom_errors import (
     PrometheusConnectionError,
     UniqueScenariosError,
 )
-from krkn_ai.utils.fs import read_config_from_file, save_discovery
+from krkn_ai.utils.fs import (
+    read_config_from_file,
+    save_discovery,
+    validate_kubeconfig_path,
+)
 from krkn_ai.utils.prometheus import create_prometheus_client
 from krkn_ai.utils.catalog import recommend_fitness_queries
 from krkn_ai.utils.ga_sizing import recommend_genetic_params
@@ -53,8 +56,7 @@ def main():
 @click.option(
     "--kubeconfig",
     "-k",
-    help="Path to cluster kubeconfig file. Setting this will override value in config file.",
-    envvar="KUBECONFIG",
+    help="Path to one kubeconfig file. Overrides the config file and KUBECONFIG.",
 )
 @click.option("--config", "-c", help="Path to krkn-ai config file.")
 @click.option("--output", "-o", help="Directory to save results.", default="./")
@@ -114,10 +116,8 @@ def main():
     default=None,
     help="Managed private registry name (operator runner only).",
 )
-@click.pass_context
 def run(
-    ctx,
-    kubeconfig: str,
+    kubeconfig: str | None,
     config: str,
     output: str = "./",
     format: str = "yaml",
@@ -145,24 +145,9 @@ def run(
         logger.error("Config file not found.")
         sys.exit(1)
 
-    kubeconfig_source = ctx.get_parameter_source("kubeconfig")
-    ignored_env_kubeconfig = (
-        kubeconfig_source == ParameterSource.ENVIRONMENT
-        and bool(kubeconfig)
-        and not os.path.isfile(kubeconfig)
-    )
-    effective_kubeconfig = None if ignored_env_kubeconfig else kubeconfig
-
     try:
-        parsed_config = read_config_from_file(config, param, effective_kubeconfig)
+        parsed_config = read_config_from_file(config, param, kubeconfig)
         logger.info("Initialized config: %s", config)
-        if ignored_env_kubeconfig:
-            logger.warning(
-                "Ignoring KUBECONFIG environment value %s; "
-                "using kubeconfig from config file: %s",
-                kubeconfig,
-                parsed_config.kubeconfig_file_path,
-            )
     except KeyError as err:
         logger.error("Unable to parse config file due to missing key: %s", err)
         sys.exit(1)
@@ -322,7 +307,7 @@ def monitor(ctx, output: str, port: int):
 @click.option(
     "--kubeconfig",
     "-k",
-    help="Path to cluster kubeconfig file.",
+    help="Path to one kubeconfig file. Defaults to KUBECONFIG.",
     envvar="KUBECONFIG",
 )
 @click.option(
@@ -438,8 +423,10 @@ def _discover_data(
     warnings: list[str] | None = None,
     registry_context: RegistryContext | None = None,
 ):
-    if not kubeconfig or not os.path.exists(kubeconfig):
-        raise DiscoveryError("Kubeconfig file not found.")
+    try:
+        kubeconfig = validate_kubeconfig_path(kubeconfig)
+    except ValueError as error:
+        raise DiscoveryError(str(error)) from error
 
     try:
         cluster_manager = ClusterManager(kubeconfig)

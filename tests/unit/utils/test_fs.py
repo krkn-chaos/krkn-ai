@@ -1,5 +1,6 @@
 """Tests for utils/fs.py"""
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -89,10 +90,16 @@ class TestPreprocessParamString:
         assert result == "http://$HOST/health"
 
 
+def _write_kubeconfig(directory):
+    path = directory / "kubeconfig"
+    path.touch()
+    return str(path)
+
+
 class TestReadConfigFromFileHeaders:
     def _write_config(self, path):
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(Path(path).parent),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "health_checks": {
@@ -130,7 +137,7 @@ class TestReadConfigFromFileHeaders:
     def test_url_param_substitution_applied_at_load_time(self, tmp_path):
         """URL $PARAM substitution happens at load time via -p flag"""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "health_checks": {
@@ -148,7 +155,7 @@ class TestReadConfigFromFileHeaders:
     def test_no_crash_when_headers_absent(self, tmp_path):
         """Test config without headers loads fine — guards on absent keys don't raise"""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "health_checks": {
@@ -165,7 +172,7 @@ class TestReadConfigFromFileHeaders:
     def test_partial_elastic_config_uses_defaults_with_params(self, tmp_path):
         """Partial elastic config should not fail before Pydantic applies defaults."""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "elastic": {"server": "https://$ES_HOST"},
@@ -184,7 +191,7 @@ class TestReadConfigFromFileHeaders:
     def test_read_config_merges_cli_params_with_defaults(self, tmp_path):
         """CLI parameter overrides should merge with default config file parameters, not erase them."""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "parameters": {
@@ -231,7 +238,7 @@ class TestReadConfigFromFileHeaders:
 
     def _write_param_config(self, path, parameters, health_checks=None):
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(Path(path).parent),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "parameters": parameters,
@@ -424,64 +431,6 @@ class TestReadConfigValidation:
             f.write("just a string")
         with pytest.raises(ValueError, match="must be a mapping"):
             read_config_from_file(config_file)
-
-
-class TestReadConfigKubeconfig:
-    def _write_config(self, path, kubeconfig_path):
-        config = {
-            "kubeconfig_file_path": kubeconfig_path,
-            "fitness_function": {"query": "up"},
-            "cluster_components": {"namespaces": [], "nodes": []},
-        }
-        with open(path, "w") as f:
-            yaml.dump(config, f)
-
-    def test_missing_kubeconfig_override_raises(self, tmp_path):
-        """Passing a non-existent -k kubeconfig path must fail rather than fall back."""
-        config_kubeconfig = tmp_path / "config-kubeconfig"
-        config_kubeconfig.write_text("apiVersion: v1\n")
-        config_file = str(tmp_path / "config.yaml")
-        self._write_config(config_file, str(config_kubeconfig))
-
-        missing_kubeconfig = str(tmp_path / "typo-kubeconfig")
-        with pytest.raises(ValueError, match="Kubeconfig file not found") as exc_info:
-            read_config_from_file(config_file, kubeconfig=missing_kubeconfig)
-        assert missing_kubeconfig in str(exc_info.value)
-
-    def test_directory_kubeconfig_override_raises(self, tmp_path):
-        """Passing a directory as -k kubeconfig must fail rather than fall back."""
-        config_kubeconfig = tmp_path / "config-kubeconfig"
-        config_kubeconfig.write_text("apiVersion: v1\n")
-        config_file = str(tmp_path / "config.yaml")
-        self._write_config(config_file, str(config_kubeconfig))
-
-        kubeconfig_dir = str(tmp_path)
-        with pytest.raises(ValueError, match="Kubeconfig file not found") as exc_info:
-            read_config_from_file(config_file, kubeconfig=kubeconfig_dir)
-        assert kubeconfig_dir in str(exc_info.value)
-
-    def test_existing_kubeconfig_override_replaces_config_value(self, tmp_path):
-        """An existing -k kubeconfig path overrides kubeconfig_file_path from config."""
-        config_kubeconfig = tmp_path / "config-kubeconfig"
-        config_kubeconfig.write_text("apiVersion: v1\n")
-        override_kubeconfig = tmp_path / "override-kubeconfig"
-        override_kubeconfig.write_text("apiVersion: v1\n")
-        config_file = str(tmp_path / "config.yaml")
-        self._write_config(config_file, str(config_kubeconfig))
-
-        result = read_config_from_file(config_file, kubeconfig=str(override_kubeconfig))
-        assert result.kubeconfig_file_path == str(override_kubeconfig)
-
-    @pytest.mark.parametrize("kubeconfig", [None, ""])
-    def test_no_or_empty_kubeconfig_uses_config_value(self, tmp_path, kubeconfig):
-        """When -k is omitted or empty, kubeconfig_file_path from the config file is used."""
-        config_kubeconfig = tmp_path / "config-kubeconfig"
-        config_kubeconfig.write_text("apiVersion: v1\n")
-        config_file = str(tmp_path / "config.yaml")
-        self._write_config(config_file, str(config_kubeconfig))
-
-        result = read_config_from_file(config_file, kubeconfig=kubeconfig)
-        assert result.kubeconfig_file_path == str(config_kubeconfig)
 
 
 KUBECONFIG = "/tmp/kubeconfig"

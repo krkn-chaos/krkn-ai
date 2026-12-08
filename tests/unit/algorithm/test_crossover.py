@@ -7,7 +7,7 @@ from unittest.mock import patch
 
 import pytest
 
-from krkn_ai.chaos_engines.commands import build_scenario_command
+from krkn_ai.chaos_engines.commands import build_scenario_commands
 from krkn_ai.models.app import KrknRunnerType
 from krkn_ai.models.scenario.base import CompositeScenario, CompositeDependency
 from krkn_ai.models.scenario.scenario_dummy import DummyScenario
@@ -323,7 +323,9 @@ class TestCrossover:
 
         with patch("krkn_ai.cluster.resolve_pod_name", side_effect=resolve):
             commands = [
-                build_scenario_command(child, minimal_config, KrknRunnerType.CLI_RUNNER)
+                build_scenario_commands(
+                    child, minimal_config, KrknRunnerType.CLI_RUNNER
+                )[0]
                 for child in children
             ]
 
@@ -417,10 +419,10 @@ class TestCrossover:
         genetic_algorithm.algo_config.crossover_rate = 1.0
 
         child_a, child_b = genetic_algorithm.crossover(first, second)
-        command_a = build_scenario_command(
+        command_a, _ = build_scenario_commands(
             child_a, minimal_config, KrknRunnerType.CLI_RUNNER
         )
-        command_b = build_scenario_command(
+        command_b, _ = build_scenario_commands(
             child_b, minimal_config, KrknRunnerType.CLI_RUNNER
         )
 

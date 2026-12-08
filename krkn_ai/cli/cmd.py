@@ -8,6 +8,7 @@ from urllib3.exceptions import MaxRetryError
 from krkn_ai.constants import STATUS_CANCELLED, STATUS_STARTED, STATUS_FAILED
 
 import click
+from click.core import ParameterSource
 from pydantic import ValidationError
 from krkn_ai.utils.logger import init_logger, get_logger
 
@@ -359,7 +360,7 @@ def monitor(ctx, output: str, port: int):
 )
 @click.pass_context
 def discover(
-    ctx,
+    ctx: click.Context,
     kubeconfig: str,
     output: str = "./krkn-ai.yaml",
     namespace: str = ".*",
@@ -374,6 +375,11 @@ def discover(
     init_logger(None, verbose >= 2)
     logger = get_logger(__name__)
     fresh_write = not os.path.exists(output) or save_strategy.lower() == "overwrite"
+    source = (
+        "--kubeconfig"
+        if ctx.get_parameter_source("kubeconfig") is ParameterSource.COMMANDLINE
+        else "KUBECONFIG"
+    )
     try:
         registry_context = registry_context_from_sources(operator_registry_name)
         (
@@ -393,6 +399,7 @@ def discover(
             strict_prometheus=False,
             learned_weights=learned_weights,
             registry_context=registry_context,
+            kubeconfig_source=source,
         )
     except (DiscoveryError, ValueError) as error:
         logger.error("%s", error)
@@ -422,9 +429,10 @@ def _discover_data(
     learned_weights: str | None,
     warnings: list[str] | None = None,
     registry_context: RegistryContext | None = None,
+    kubeconfig_source: str | None = None,
 ):
     try:
-        kubeconfig = validate_kubeconfig_path(kubeconfig)
+        kubeconfig = validate_kubeconfig_path(kubeconfig, source=kubeconfig_source)
     except ValueError as error:
         raise DiscoveryError(str(error)) from error
 

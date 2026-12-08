@@ -405,11 +405,19 @@ class TestRunCommand:
         engine.stop_cancellation_monitor.assert_called_once()
 
     _kubeconfig_list = f"flag.conf{os.pathsep}env.conf"
+    _colon_filename = f"literal{os.pathsep}colon.conf"
 
     @pytest.mark.parametrize(
         ("flag_path", "yaml_path", "env_path", "expected"),
         [
             pytest.param("flag.conf", "yaml.conf", "env.conf", "flag.conf", id="flag"),
+            pytest.param(
+                "flag.conf",
+                ["yaml.conf", "env.conf"],
+                _kubeconfig_list,
+                "flag.conf",
+                id="unused-yaml-and-env-lists",
+            ),
             pytest.param(None, "yaml.conf", "env.conf", "yaml.conf", id="yaml"),
             pytest.param(
                 None, "yaml.conf", _kubeconfig_list, "yaml.conf", id="unused-env-list"
@@ -427,13 +435,14 @@ class TestRunCommand:
                 None, ["yaml.conf", "env.conf"], "env.conf", None, id="yaml-list"
             ),
             pytest.param(None, None, _kubeconfig_list, None, id="env-list"),
+            pytest.param(None, None, _colon_filename, None, id="literal-colon-name"),
         ],
     )
     def test_run_kubeconfig_selection(
         self, tmp_path, monkeypatch, flag_path, yaml_path, env_path, expected
     ):
         monkeypatch.chdir(tmp_path)
-        for path in ("flag.conf", "yaml.conf", "env.conf", self._kubeconfig_list):
+        for path in ("flag.conf", "yaml.conf", "env.conf", self._colon_filename):
             (tmp_path / path).touch()
         config = {
             "fitness_function": {"query": "up"},
@@ -446,12 +455,27 @@ class TestRunCommand:
         if flag_path is not None:
             args.extend(["-k", flag_path])
 
-        with patch("krkn_ai.cli.cmd.GeneticAlgorithm") as engine:
+        with (
+            patch("krkn_ai.cli.cmd.GeneticAlgorithm") as engine,
+            patch("krkn_ai.cli.cmd.get_logger") as get_logger,
+        ):
             result = CliRunner().invoke(main, args, env={"KUBECONFIG": env_path})
 
         if expected is None:
             assert result.exit_code != 0, result.output
             engine.assert_not_called()
+            source = (
+                "--kubeconfig"
+                if flag_path is not None
+                else "kubeconfig_file_path"
+                if yaml_path not in (None, "")
+                else "KUBECONFIG"
+            )
+            error = get_logger.return_value.error
+            error.assert_called_once()
+            assert f"Kubeconfig [{source}] must be a single existing file path." in str(
+                error.call_args
+            )
         else:
             assert result.exit_code == 0, result.exception
             assert engine.call_args.kwargs["config"].kubeconfig_file_path == expected
@@ -488,18 +512,19 @@ class TestDiscoverCommand:
         save.assert_called_once()
 
     _kubeconfig_list = f"first.conf{os.pathsep}second.conf"
+    _colon_filename = f"literal{os.pathsep}colon.conf"
 
     @pytest.mark.parametrize("source", ["flag", "env"])
     @pytest.mark.parametrize(
         "path",
-        ["", "missing", ".", _kubeconfig_list],
-        ids=["unset", "missing-file", "directory", "path-list"],
+        ["", "missing", ".", _kubeconfig_list, _colon_filename],
+        ids=["unset", "missing-file", "directory", "path-list", "literal-colon-name"],
     )
     def test_discover_rejects_invalid_kubeconfig(
         self, tmp_path, monkeypatch, source, path
     ):
         monkeypatch.chdir(tmp_path)
-        for name in ("first.conf", "second.conf", self._kubeconfig_list):
+        for name in ("first.conf", "second.conf", self._colon_filename):
             (tmp_path / name).touch()
         args = ["discover", "-o", "output.yaml"]
         if source == "flag":
@@ -517,7 +542,10 @@ class TestDiscoverCommand:
         cluster.assert_not_called()
         error = get_logger.return_value.error
         error.assert_called_once()
-        assert "single existing file path" in str(error.call_args)
+        label = "--kubeconfig" if source == "flag" else "KUBECONFIG"
+        assert f"Kubeconfig [{label}] must be a single existing file path." in str(
+            error.call_args
+        )
 
     def test_discover_defaults_to_skip_strategy(
         self, mock_cluster_components, temp_output_dir

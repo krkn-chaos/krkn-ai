@@ -221,7 +221,7 @@ class TestReadConfigFromFileHeaders:
     def test_elastic_null_values_are_not_stringified_with_params(self, tmp_path):
         """Explicit elastic nulls should remain null so validation catches them."""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "elastic": {
@@ -284,7 +284,7 @@ class TestReadConfigFromFileHeaders:
         """health_checks: null still fails validation cleanly, not with AttributeError."""
         config_file = str(tmp_path / "config.yaml")
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "parameters": {"HOST": "example.com"},
@@ -411,10 +411,10 @@ class TestReadConfigValidation:
     def test_read_config_empty_file(self, tmp_path):
         """Empty YAML file should raise ValidationError from Pydantic (missing required fields)"""
         config_file = str(tmp_path / "empty.yaml")
-        with open(config_file, "w") as f:
-            f.write("")
+        Path(config_file).touch()
+        kubeconfig = _write_kubeconfig(tmp_path)
         with pytest.raises(ValidationError):
-            read_config_from_file(config_file)
+            read_config_from_file(config_file, kubeconfig=kubeconfig)
 
     def test_read_config_non_dict_root(self, tmp_path):
         """YAML with non-dict root (e.g. list) should raise ValueError"""

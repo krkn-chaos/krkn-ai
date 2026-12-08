@@ -2,7 +2,7 @@ import datetime
 import time
 from typing import Dict, Optional, Tuple
 
-from krkn_ai.chaos_engines.commands import build_scenario_command, inject_es_config
+from krkn_ai.chaos_engines.commands import build_scenario_commands
 from krkn_ai.chaos_engines.composite import build_graph_command
 from krkn_ai.chaos_engines.fitness import FitnessCalculator
 from krkn_ai.chaos_engines.health_check_watcher import HealthCheckWatcher
@@ -212,8 +212,9 @@ class KrknRunner:
                     command = build_graph_command(
                         scenario, self.config.kubeconfig_file_path, self.output_dir
                     )
+                    execution_command = command
                 elif isinstance(scenario, Scenario):
-                    command = build_scenario_command(
+                    execution_command, command = build_scenario_commands(
                         scenario, self.config, self.runner_type
                     )
                 else:
@@ -223,7 +224,7 @@ class KrknRunner:
                     health_check_watcher.run()
 
                     log, returncode = run_shell(
-                        inject_es_config(command, self.config, self.runner_type, True),
+                        execution_command,
                         do_not_log=not is_verbose(),
                         cancellation_event=CANCELLATION_EVENT,
                     )
@@ -356,9 +357,7 @@ class KrknRunner:
             generation_id=generation_id,
             scenario_id=scenario_id,
             scenario=scenario,
-            cmd=inject_es_config(command, self.config, self.runner_type, False)
-            if self.runner_type is not None
-            else "",
+            cmd=command,
             log=log,
             returncode=returncode,
             start_time=start_time,
@@ -376,14 +375,6 @@ class KrknRunner:
         ):
             raise OperatorInfrastructureError(result.log, result)
         return result
-
-    def runner_command(self, scenario: Scenario) -> str:
-        assert self.runner_type is not None
-        return build_scenario_command(scenario, self.config, self.runner_type)
-
-    def process_es_env_string(self, command: str, enable: bool) -> str:
-        assert self.runner_type is not None
-        return inject_es_config(command, self.config, self.runner_type, enable)
 
     def graph_command(self, scenario: CompositeScenario) -> str:
         return build_graph_command(

@@ -401,19 +401,19 @@ def discover(
             registry_context=registry_context,
             kubeconfig_source=source,
         )
+        save_discovery(
+            output,
+            save_strategy,
+            cluster_components,
+            kubeconfig,
+            scenario_enables=scenario_enables,
+            fitness_queries=fitness_queries,
+            health_checks=health_checks,
+            genetic=genetic,
+        )
     except (DiscoveryError, ValueError) as error:
         logger.error("%s", error)
         sys.exit(1)
-    save_discovery(
-        output,
-        save_strategy,
-        cluster_components,
-        kubeconfig,
-        scenario_enables=scenario_enables,
-        fitness_queries=fitness_queries,
-        health_checks=health_checks,
-        genetic=genetic,
-    )
 
 
 def _discover_data(

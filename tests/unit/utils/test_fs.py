@@ -772,3 +772,48 @@ class TestSaveDiscovery:
         data = yaml.safe_load(open(path))
         names = [n["name"] for n in data["cluster_components"]["namespaces"]]
         assert "shop" in names
+
+    @pytest.mark.parametrize("strategy", ["skip", "overwrite", "merge"])
+    def test_fresh_write_creates_missing_parent_dirs(self, tmp_path, strategy):
+        """Fresh write creates missing parent directories for nested output paths."""
+        path = str(tmp_path / "results" / "nested" / "krkn-ai.yaml")
+        components = ClusterComponents(namespaces=[Namespace(name="shop")])
+        save_discovery(path, strategy, components, KUBECONFIG)
+        data = yaml.safe_load(open(path))
+        names = [n["name"] for n in data["cluster_components"]["namespaces"]]
+        assert "shop" in names
+
+    def test_merge_into_nested_path_works(self, tmp_path):
+        """Merge works when output is in a nested directory created beforehand."""
+        nested_dir = tmp_path / "results" / "nested"
+        nested_dir.mkdir(parents=True)
+        path = str(nested_dir / "krkn-ai.yaml")
+        _write_existing(path, ClusterComponents(namespaces=[Namespace(name="shop")]))
+        discovered = ClusterComponents(namespaces=[Namespace(name="pay")])
+        save_discovery(path, "merge", discovered, KUBECONFIG)
+        data = yaml.safe_load(open(path))
+        names = [n["name"] for n in data["cluster_components"]["namespaces"]]
+        assert "shop" in names and "pay" in names
+
+    def test_bare_filename_in_current_directory(self, tmp_path, monkeypatch):
+        """Bare filename with empty dirname works for both fresh write and merge."""
+        monkeypatch.chdir(tmp_path)
+        initial = ClusterComponents(namespaces=[Namespace(name="shop")])
+        save_discovery("krkn-ai.yaml", "skip", initial, KUBECONFIG)
+        assert (tmp_path / "krkn-ai.yaml").exists()
+
+        discovered = ClusterComponents(namespaces=[Namespace(name="pay")])
+        save_discovery("krkn-ai.yaml", "merge", discovered, KUBECONFIG)
+        data = yaml.safe_load((tmp_path / "krkn-ai.yaml").read_text(encoding="utf-8"))
+        names = [n["name"] for n in data["cluster_components"]["namespaces"]]
+        assert "shop" in names and "pay" in names
+
+    def test_parent_path_is_regular_file_raises_clear_error(self, tmp_path):
+        """Non-directory parent path component raises ValueError naming the directory."""
+        blocker = tmp_path / "not_a_dir"
+        blocker.write_text("file", encoding="utf-8")
+        path = str(blocker / "krkn-ai.yaml")
+        components = ClusterComponents(namespaces=[Namespace(name="shop")])
+
+        with pytest.raises(ValueError, match=str(blocker)):
+            save_discovery(path, "skip", components, KUBECONFIG)

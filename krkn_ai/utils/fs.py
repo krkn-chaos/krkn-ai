@@ -271,6 +271,19 @@ def _build_merged_config(
     )
 
 
+def _write_text(output: str, content: str) -> None:
+    """Create missing parent directories and write text to output."""
+    parent = os.path.dirname(output) or "."
+    try:
+        os.makedirs(parent, exist_ok=True)
+        with open(output, "w", encoding="utf-8") as f:
+            f.write(content)
+    except OSError as e:
+        raise ValueError(
+            f"Cannot write output file '{output}' (directory '{parent}'): {e}"
+        ) from e
+
+
 def _write_fresh(
     output: str,
     components: ClusterComponents,
@@ -290,8 +303,7 @@ def _write_fresh(
         fitness_queries=fitness_queries,
         genetic=genetic,
     )
-    with open(output, "w", encoding="utf-8") as f:
-        f.write(template)
+    _write_text(output, template)
     logger.info("Saved component configuration to %s", output)
 
 
@@ -323,8 +335,7 @@ def save_discovery(
         )
         if text is None:
             return
-        with open(output, "w", encoding="utf-8") as f:
-            f.write(text)
+        _write_text(output, text)
         logger.info("Merged discovered components into %s", output)
         return
 

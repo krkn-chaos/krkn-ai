@@ -1,15 +1,15 @@
-"""
-Elasticsearch settings injected into scenario commands
-"""
+"""Tests for scenario runner command arguments."""
 
+import os
 import shlex
 
 import pytest
 
-from krkn_ai.chaos_engines.commands import inject_es_config
+from krkn_ai.chaos_engines.commands import build_scenario_commands
 from krkn_ai.models.app import KrknRunnerType
 from krkn_ai.models.cluster_components import ClusterComponents
 from krkn_ai.models.config import ConfigFile, ElasticConfig, FitnessFunction
+from krkn_ai.models.scenario.scenario_dummy import DummyScenario
 
 
 def _config(username: str = "krkn", password: str = "s3cret") -> ConfigFile:
@@ -46,18 +46,77 @@ RUNNERS = [KrknRunnerType.CLI_RUNNER, KrknRunnerType.HUB_RUNNER]
 
 
 @pytest.mark.parametrize("runner_type", RUNNERS)
+@pytest.mark.parametrize("enable_es", [False, True])
+def test_scenario_command_preserves_kubeconfig_path(
+    tmp_path, monkeypatch, runner_type, enable_es
+):
+    monkeypatch.chdir(tmp_path)
+    config = _config()
+    assert config.elastic is not None
+    config.elastic.enable = enable_es
+    config.kubeconfig_file_path = "team {es_env_list} config.yaml"
+    scenario = DummyScenario(cluster_components=config.cluster_components)
+    execution, report = build_scenario_commands(scenario, config, runner_type)
+
+    for argv in map(shlex.split, (execution, report)):
+        if runner_type == KrknRunnerType.HUB_RUNNER:
+            assert argv[:2] == ["podman", "run"]
+            assert argv[-1] == scenario.krknhub_image
+            mount = argv[argv.index("-v") + 1]
+            kubeconfig = tmp_path.resolve() / config.kubeconfig_file_path
+            assert mount == f"{kubeconfig}:/home/krkn/.kube/config:Z"
+        else:
+            assert argv[:3] == ["krknctl", "run", scenario.krknctl_name]
+            assert argv[argv.index("--kubeconfig") + 1] == config.kubeconfig_file_path
+    assert bool(_es_settings(execution, runner_type)) == enable_es
+    assert not _es_settings(report, runner_type)
+
+
+def test_podman_mount_preserves_kubeconfig_selected_through_symlink(
+    tmp_path, monkeypatch
+):
+    work_dir = tmp_path / "work"
+    target_dir = tmp_path / "target"
+    work_dir.mkdir()
+    (target_dir / "child").mkdir(parents=True)
+    (work_dir / "link").symlink_to(target_dir / "child", target_is_directory=True)
+    (work_dir / "kubeconfig").touch()
+    (target_dir / "kubeconfig").touch()
+    monkeypatch.chdir(work_dir)
+    config = _config()
+    config.kubeconfig_file_path = "./link/../kubeconfig"
+    scenario = DummyScenario(cluster_components=config.cluster_components)
+
+    execution, _ = build_scenario_commands(scenario, config, KrknRunnerType.HUB_RUNNER)
+
+    argv = shlex.split(execution)
+    mount_source = argv[argv.index("-v") + 1].split(":", 1)[0]
+    assert os.path.samefile(mount_source, config.kubeconfig_file_path)
+
+
+def test_podman_rejects_colon_in_resolved_mount_source(tmp_path):
+    kubeconfig_file = tmp_path / "kube:config"
+    kubeconfig_file.touch()
+    alias = tmp_path / "alias"
+    alias.symlink_to(kubeconfig_file)
+    config = _config()
+    config.kubeconfig_file_path = str(alias)
+    scenario = DummyScenario(cluster_components=config.cluster_components)
+
+    with pytest.raises(ValueError, match="Podman cannot mount a kubeconfig path"):
+        build_scenario_commands(scenario, config, KrknRunnerType.HUB_RUNNER)
+
+
+@pytest.mark.parametrize("runner_type", RUNNERS)
 @pytest.mark.parametrize(
     "password",
     ["it's", "$HOME", "with space", "a;b&c|d", "`id`", "'"],
 )
 def test_es_credentials_reach_runner_unchanged(runner_type, password):
     """Shell-special characters in credentials survive shlex.split"""
-    command = inject_es_config(
-        "krknctl run pod-scenarios {es_env_list}",
-        _config(username=password, password=password),
-        runner_type,
-        True,
-    )
+    config = _config(username=password, password=password)
+    scenario = DummyScenario(cluster_components=config.cluster_components)
+    command, _ = build_scenario_commands(scenario, config, runner_type)
 
     settings = _es_settings(command, runner_type)
 
@@ -98,20 +157,8 @@ def test_es_credentials_reach_runner_unchanged(runner_type, password):
 )
 def test_es_settings_for_plain_credentials(runner_type, expected):
     """Every ES setting is passed through for each runner"""
-    command = inject_es_config(
-        "krknctl run {es_env_list}", _config(), runner_type, True
-    )
+    config = _config()
+    scenario = DummyScenario(cluster_components=config.cluster_components)
+    command, _ = build_scenario_commands(scenario, config, runner_type)
 
     assert _es_settings(command, runner_type) == expected
-
-
-def test_es_settings_omitted_when_disabled():
-    """With injection disabled the placeholder is removed and no ES values leak"""
-    command = inject_es_config(
-        "krknctl run pod-scenarios {es_env_list}",
-        _config(),
-        KrknRunnerType.CLI_RUNNER,
-        False,
-    )
-
-    assert shlex.split(command) == ["krknctl", "run", "pod-scenarios"]

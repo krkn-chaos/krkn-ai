@@ -5,6 +5,7 @@ KrknRunner core functionality tests
 import os
 import datetime
 import json
+import shlex
 import pytest
 from unittest.mock import Mock, patch
 
@@ -14,6 +15,7 @@ from krkn_ai.chaos_engines.telemetry_parser import TelemetryResult
 from krkn_ai.models.app import KrknRunnerType
 from krkn_ai.models.cluster_components import ClusterComponents
 from krkn_ai.models.config import (
+    ElasticConfig,
     FitnessFunction,
     FitnessFunctionType,
     HealthCheckConfig,
@@ -414,48 +416,54 @@ class TestKrknRunnerRun:
                 runner.run(unsupported_scenario, generation_id=0)
 
 
+@pytest.mark.parametrize("composite", [False, True])
+def test_run_preserves_literal_paths_and_excludes_es_from_reports(
+    minimal_config, tmp_path, composite
+):
+    kubeconfig = tmp_path / "team {es_env_list} config"
+    kubeconfig.touch()
+    output_dir = tmp_path / "output {es_env_list}"
+    output_dir.mkdir()
+    minimal_config.kubeconfig_file_path = str(kubeconfig)
+    minimal_config.elastic = ElasticConfig.model_validate(
+        {"enable": True, "server": "https://es.example.com", "password": "es-secret"}
+    )
+    dummy = DummyScenario(cluster_components=ClusterComponents())
+    scenario = (
+        CompositeScenario(
+            scenario_a=dummy,
+            scenario_b=DummyScenario(cluster_components=ClusterComponents()),
+            dependency=CompositeDependency.NONE,
+        )
+        if composite
+        else dummy
+    )
+
+    with (
+        patch("krkn_ai.chaos_engines.krkn_runner.is_mock_enabled", return_value=False),
+        patch("krkn_ai.chaos_engines.krkn_runner.create_prometheus_client"),
+        patch(
+            "krkn_ai.chaos_engines.krkn_runner.run_shell", return_value=("", 1)
+        ) as run,
+    ):
+        runner = KrknRunner(minimal_config, str(output_dir), KrknRunnerType.CLI_RUNNER)
+        result = runner.run(scenario, generation_id=0)
+
+    actual = shlex.split(run.call_args.args[0])
+    reported = shlex.split(result.cmd)
+    for argv in (actual, reported):
+        assert argv[argv.index("--kubeconfig") + 1] == str(kubeconfig)
+    assert "--es-password" not in reported
+    assert "es-secret" not in result.cmd
+    if composite:
+        assert actual == reported
+        assert os.path.isfile(actual[3])
+    else:
+        assert actual[actual.index("--es-password") + 1] == "es-secret"
+
+
 class TestKrknRunnerCommandGeneration:
     """Test command generation methods"""
-
-    def test_runner_command_for_cli_runner(self, minimal_config, temp_output_dir):
-        """Test runner_command generates correct CLI command format"""
-        minimal_config.wait_duration = 60
-        minimal_config.kubeconfig_file_path = "/tmp/kubeconfig"
-
-        with patch("krkn_ai.chaos_engines.krkn_runner.create_prometheus_client"):
-            runner = KrknRunner(
-                config=minimal_config,
-                output_dir=temp_output_dir,
-                runner_type=KrknRunnerType.CLI_RUNNER,
-            )
-            scenario = DummyScenario(cluster_components=ClusterComponents())
-
-            command = runner.runner_command(scenario)
-
-            assert "krknctl run" in command
-            assert "dummy-scenario" in command
-            assert "--wait-duration 60" in command
-            assert "/tmp/kubeconfig" in command
-
-    def test_runner_command_for_hub_runner(self, minimal_config, temp_output_dir):
-        """Test runner_command generates correct podman command format"""
-        minimal_config.wait_duration = 60
-        minimal_config.kubeconfig_file_path = "/tmp/kubeconfig"
-
-        with patch("krkn_ai.chaos_engines.krkn_runner.create_prometheus_client"):
-            runner = KrknRunner(
-                config=minimal_config,
-                output_dir=temp_output_dir,
-                runner_type=KrknRunnerType.HUB_RUNNER,
-            )
-            scenario = DummyScenario(cluster_components=ClusterComponents())
-
-            command = runner.runner_command(scenario)
-
-            assert "podman run" in command
-            assert "dummy-scenario" in command
-            assert "--net=host" in command
-            assert "/tmp/kubeconfig" in command
 
     def test_graph_command_creates_json_file(self, minimal_config, temp_output_dir):
         """Test graph_command creates JSON file for composite scenario"""

@@ -8,6 +8,7 @@ from urllib3.exceptions import MaxRetryError
 from krkn_ai.constants import STATUS_CANCELLED, STATUS_STARTED, STATUS_FAILED
 
 import click
+from click.core import ParameterSource
 from pydantic import ValidationError
 from krkn_ai.utils.logger import init_logger, get_logger
 
@@ -21,7 +22,11 @@ from krkn_ai.models.custom_errors import (
     PrometheusConnectionError,
     UniqueScenariosError,
 )
-from krkn_ai.utils.fs import read_config_from_file, save_discovery
+from krkn_ai.utils.fs import (
+    read_config_from_file,
+    save_discovery,
+    validate_kubeconfig_path,
+)
 from krkn_ai.utils.prometheus import create_prometheus_client
 from krkn_ai.utils.catalog import recommend_fitness_queries
 from krkn_ai.utils.ga_sizing import recommend_genetic_params
@@ -52,8 +57,7 @@ def main():
 @click.option(
     "--kubeconfig",
     "-k",
-    help="Path to cluster kubeconfig file. Setting this will override value in config file.",
-    envvar="KUBECONFIG",
+    help="Path to one kubeconfig file. Overrides the config file and KUBECONFIG.",
 )
 @click.option("--config", "-c", help="Path to krkn-ai config file.")
 @click.option("--output", "-o", help="Directory to save results.", default="./")
@@ -113,10 +117,8 @@ def main():
     default=None,
     help="Managed private registry name (operator runner only).",
 )
-@click.pass_context
 def run(
-    ctx,
-    kubeconfig: str,
+    kubeconfig: str | None,
     config: str,
     output: str = "./",
     format: str = "yaml",
@@ -306,7 +308,7 @@ def monitor(ctx, output: str, port: int):
 @click.option(
     "--kubeconfig",
     "-k",
-    help="Path to cluster kubeconfig file.",
+    help="Path to one kubeconfig file. Defaults to KUBECONFIG.",
     envvar="KUBECONFIG",
 )
 @click.option(
@@ -358,7 +360,7 @@ def monitor(ctx, output: str, port: int):
 )
 @click.pass_context
 def discover(
-    ctx,
+    ctx: click.Context,
     kubeconfig: str,
     output: str = "./krkn-ai.yaml",
     namespace: str = ".*",
@@ -373,6 +375,11 @@ def discover(
     init_logger(None, verbose >= 2)
     logger = get_logger(__name__)
     fresh_write = not os.path.exists(output) or save_strategy.lower() == "overwrite"
+    source = (
+        "--kubeconfig"
+        if ctx.get_parameter_source("kubeconfig") is ParameterSource.COMMANDLINE
+        else "KUBECONFIG"
+    )
     try:
         registry_context = registry_context_from_sources(operator_registry_name)
         (
@@ -392,6 +399,7 @@ def discover(
             strict_prometheus=False,
             learned_weights=learned_weights,
             registry_context=registry_context,
+            kubeconfig_source=source,
         )
     except (DiscoveryError, ValueError) as error:
         logger.error("%s", error)
@@ -421,9 +429,12 @@ def _discover_data(
     learned_weights: str | None,
     warnings: list[str] | None = None,
     registry_context: RegistryContext | None = None,
+    kubeconfig_source: str | None = None,
 ):
-    if not kubeconfig or not os.path.exists(kubeconfig):
-        raise DiscoveryError("Kubeconfig file not found.")
+    try:
+        kubeconfig = validate_kubeconfig_path(kubeconfig, source=kubeconfig_source)
+    except ValueError as error:
+        raise DiscoveryError(str(error)) from error
 
     try:
         cluster_manager = ClusterManager(kubeconfig)

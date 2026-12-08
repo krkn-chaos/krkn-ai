@@ -3,6 +3,7 @@
 import json
 import os
 import re
+import shlex
 
 import pytest
 
@@ -33,6 +34,16 @@ def _graph(scenario, output_dir):
     assert path in command
     with open(path, encoding="utf-8") as f:
         return json.load(f)
+
+
+def test_graph_command_preserves_paths_with_spaces(tmp_path):
+    kubeconfig = str(tmp_path / "team config.yaml")
+    scenario = _composite(CompositeDependency.NONE)
+    command = build_graph_command(scenario, kubeconfig, str(tmp_path / "graph output"))
+    argv = shlex.split(command)
+
+    assert os.path.isfile(argv[3])
+    assert argv[4:] == ["--kubeconfig", kubeconfig]
 
 
 @pytest.mark.parametrize(

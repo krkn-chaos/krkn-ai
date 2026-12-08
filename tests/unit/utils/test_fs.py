@@ -1,5 +1,6 @@
 """Tests for utils/fs.py"""
 
+from pathlib import Path
 from unittest.mock import patch
 
 import pytest
@@ -89,10 +90,16 @@ class TestPreprocessParamString:
         assert result == "http://$HOST/health"
 
 
+def _write_kubeconfig(directory):
+    path = directory / "kubeconfig"
+    path.touch()
+    return str(path)
+
+
 class TestReadConfigFromFileHeaders:
     def _write_config(self, path):
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(Path(path).parent),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "health_checks": {
@@ -130,7 +137,7 @@ class TestReadConfigFromFileHeaders:
     def test_url_param_substitution_applied_at_load_time(self, tmp_path):
         """URL $PARAM substitution happens at load time via -p flag"""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "health_checks": {
@@ -148,7 +155,7 @@ class TestReadConfigFromFileHeaders:
     def test_no_crash_when_headers_absent(self, tmp_path):
         """Test config without headers loads fine — guards on absent keys don't raise"""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "health_checks": {
@@ -165,7 +172,7 @@ class TestReadConfigFromFileHeaders:
     def test_partial_elastic_config_uses_defaults_with_params(self, tmp_path):
         """Partial elastic config should not fail before Pydantic applies defaults."""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "elastic": {"server": "https://$ES_HOST"},
@@ -184,7 +191,7 @@ class TestReadConfigFromFileHeaders:
     def test_read_config_merges_cli_params_with_defaults(self, tmp_path):
         """CLI parameter overrides should merge with default config file parameters, not erase them."""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "parameters": {
@@ -214,7 +221,7 @@ class TestReadConfigFromFileHeaders:
     def test_elastic_null_values_are_not_stringified_with_params(self, tmp_path):
         """Explicit elastic nulls should remain null so validation catches them."""
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "elastic": {
@@ -231,7 +238,7 @@ class TestReadConfigFromFileHeaders:
 
     def _write_param_config(self, path, parameters, health_checks=None):
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(Path(path).parent),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "parameters": parameters,
@@ -277,7 +284,7 @@ class TestReadConfigFromFileHeaders:
         """health_checks: null still fails validation cleanly, not with AttributeError."""
         config_file = str(tmp_path / "config.yaml")
         config = {
-            "kubeconfig_file_path": "/tmp/kubeconfig",
+            "kubeconfig_file_path": _write_kubeconfig(tmp_path),
             "fitness_function": {"query": "up"},
             "cluster_components": {"namespaces": [], "nodes": []},
             "parameters": {"HOST": "example.com"},
@@ -404,10 +411,10 @@ class TestReadConfigValidation:
     def test_read_config_empty_file(self, tmp_path):
         """Empty YAML file should raise ValidationError from Pydantic (missing required fields)"""
         config_file = str(tmp_path / "empty.yaml")
-        with open(config_file, "w") as f:
-            f.write("")
+        Path(config_file).touch()
+        kubeconfig = _write_kubeconfig(tmp_path)
         with pytest.raises(ValidationError):
-            read_config_from_file(config_file)
+            read_config_from_file(config_file, kubeconfig=kubeconfig)
 
     def test_read_config_non_dict_root(self, tmp_path):
         """YAML with non-dict root (e.g. list) should raise ValueError"""

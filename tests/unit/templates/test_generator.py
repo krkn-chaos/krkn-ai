@@ -1,5 +1,6 @@
 """Tests for templates/generator.py scenario rendering."""
 
+import pytest
 import yaml
 
 from krkn_ai.templates.generator import create_krkn_ai_template
@@ -15,6 +16,12 @@ def _scenario_block(rendered: str) -> dict:
     """Return the {scenario: enable} mapping from rendered YAML."""
     doc = yaml.safe_load(rendered)
     return {k: v["enable"] for k, v in doc["scenario"].items()}
+
+
+@pytest.mark.parametrize("path", ['team "east".yaml', r"team\test.yaml"])
+def test_kubeconfig_path_round_trips(path):
+    rendered = create_krkn_ai_template(path, DATA)
+    assert yaml.safe_load(rendered)["kubeconfig_file_path"] == path
 
 
 class TestScenarioRendering:

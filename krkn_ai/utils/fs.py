@@ -25,6 +25,15 @@ def preprocess_param_string(data: str, params: dict) -> str:
     return _PARAM_RE.sub(lambda m: params.get(m.group(1), m.group(0)), str(data))
 
 
+def validate_kubeconfig_path(kubeconfig: object, *, source: str | None = None) -> str:
+    """Return the expanded path to a single existing kubeconfig file."""
+    path = os.path.expanduser(kubeconfig) if isinstance(kubeconfig, str) else ""
+    if os.pathsep in path or not os.path.isfile(path):
+        label = f"Kubeconfig [{source}]" if source else "Kubeconfig"
+        raise ValueError(f"{label} must be a single existing file path.")
+    return path
+
+
 def read_config_from_file(
     file_path: str,
     param: Union[Sequence[str], None] = None,
@@ -34,6 +43,8 @@ def read_config_from_file(
     Args:
         file_path: Path to config file
         param: Additional parameters for config file in key=value format.
+        kubeconfig: Override the configured kubeconfig path. If neither
+            is set, use KUBECONFIG.
     Returns:
         ConfigFile: Config file object
     """
@@ -48,9 +59,14 @@ def read_config_from_file(
             f"but found {type(config).__name__}."
         )
 
-    if kubeconfig is not None and kubeconfig != "" and os.path.exists(kubeconfig):
-        config["kubeconfig_file_path"] = kubeconfig
-
+    source = "--kubeconfig"
+    if kubeconfig is None:
+        source = "kubeconfig_file_path"
+        kubeconfig = config.get(source)
+        if kubeconfig in (None, ""):
+            source = "KUBECONFIG"
+            kubeconfig = os.getenv(source)
+    config["kubeconfig_file_path"] = validate_kubeconfig_path(kubeconfig, source=source)
     return parse_config(config, param)
 
 

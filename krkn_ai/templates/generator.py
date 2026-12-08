@@ -47,7 +47,9 @@ def create_krkn_ai_template(
         scenario_enables = {name: False for name, _ in scenario_specs}
 
     return template.render(
-        kubeconfig_file_path=kubeconfig_file_path,
+        kubeconfig_path_yaml=yaml.safe_dump(
+            kubeconfig_file_path, default_style='"', width=float("inf")
+        ).strip(),
         cluster_components=cluster_components_indented,
         scenario_enables=scenario_enables,
         fitness_queries=fitness_queries,

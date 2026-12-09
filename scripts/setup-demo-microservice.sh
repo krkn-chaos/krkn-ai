@@ -62,11 +62,14 @@ echo "Switched to cloned directory: $PWD"
 chart_dir=$(mktemp -d)
 trap 'rm -rf -- "$chart_dir"' EXIT
 cp -R "$helm_chart"/. "$chart_dir"/
-sed -i \
-    -e "s|image: redis:|image: ${infra_registry}/redis:|" \
-    -e "s|image: rabbitmq:|image: ${infra_registry}/rabbitmq:|" \
-    "$chart_dir/templates/redis-statefulset.yaml" \
-    "$chart_dir/templates/rabbitmq-deployment.yaml"
+for template in redis-statefulset rabbitmq-deployment; do
+    path="$chart_dir/templates/$template.yaml"
+    sed \
+        -e "s|image: redis:|image: ${infra_registry}/redis:|" \
+        -e "s|image: rabbitmq:|image: ${infra_registry}/rabbitmq:|" \
+        "$path" > "$path.tmp"
+    mv "$path.tmp" "$path"
+done
 
 # Setup Namespace
 if [ "$is_openshift" = "true" ]; then

@@ -27,33 +27,43 @@ on:
         required: false
         type: boolean
         default: false
+      overwrite_version:
+        description: "Allow replacing the Quay version tag for a hotfix"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
+concurrency:
+  group: quay-image-release
+  cancel-in-progress: false
+
 jobs:
-  build:
-    name: Release ${{ matrix.image }}
-    environment: production
+  preflight:
+    name: Validate release request
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 10
     if: ${{ github.ref == 'refs/heads/main' }}
-    strategy:
-      fail-fast: false
-      matrix:
-        image: ${{ fromJSON(inputs.image == 'all' && '["krkn-ai","krkn-ai-operator","krkn-ai-service"]' || format('["{0}"]', inputs.image)) }}
-    concurrency:
-      group: release-${{ matrix.image }}
-      cancel-in-progress: false
-    env:
-      IMAGE_REPOSITORY: quay.io/krkn-chaos/${{ matrix.image }}
-      IMAGE_PLATFORM: linux/amd64
+    permissions:
+      contents: write # Required to see draft releases.
+    outputs:
+      image_tag: ${{ steps.release.outputs.image_tag }}
+      github_tag: ${{ steps.release.outputs.github_tag }}
+      run_attempt: ${{ steps.release.outputs.run_attempt }}
     steps:
-      - name: Validate release tag and select Containerfile
+      - name: Check out release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Validate tag and release target
         id: release
         env:
+          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
-          IMAGE: ${{ matrix.image }}
+          IMAGE: ${{ inputs.image }}
+          CREATE_RELEASE: ${{ inputs.create_github_release }}
+          OVERWRITE_VERSION: ${{ inputs.overwrite_version }}
         run: |
           set -euo pipefail
           export LC_ALL=C
@@ -71,6 +81,74 @@ jobs:
           except InvalidVersion:
               raise SystemExit("::error::Image tag must also be a valid Python version (e.g. 1.2.3 or 1.2.3rc1).")
           PY
+
+          image_tag="${RELEASE_TAG#[vV]}"
+          github_tag="v$image_tag"
+          releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -ce --arg bare "$image_tag" --arg prefixed "$github_tag" '
+              [.[][] | select(.tag_name == $bare or .tag_name == $prefixed)]')
+          if [[ "$CREATE_RELEASE" == true ]] && jq -e 'length > 1' <<< "$releases" >/dev/null; then
+            echo "::error::Both $image_tag and $github_tag have GitHub releases."
+            exit 1
+          fi
+          github_tag=$(jq -r --arg default "$github_tag" '.[0].tag_name // $default' <<< "$releases")
+          if [[ "$CREATE_RELEASE" == true && "$IMAGE" != all ]] &&
+              ! jq -e '.[0].draft == false' <<< "$releases" >/dev/null; then
+            echo "::error::Select all images when publishing a new GitHub release."
+            exit 1
+          fi
+
+          if [[ "$CREATE_RELEASE" == true || "$OVERWRITE_VERSION" != true ]]; then
+            for tag in "$image_tag" "v$image_tag"; do
+              ref="refs/tags/$tag"
+              refs=$(git ls-remote origin "$ref" "$ref^{}")
+              tag_sha=$(awk -v ref="$ref" '
+                $2 == ref { tag = $1 }
+                $2 == ref "^{}" { peeled = $1 }
+                END { print (peeled ? peeled : tag) }
+              ' <<< "$refs")
+              if [[ -n "$tag_sha" && "$tag_sha" != "$GITHUB_SHA" ]]; then
+                echo "::error::Git tag $tag points to $tag_sha, not the built commit $GITHUB_SHA. For an image-only hotfix, select overwrite_version and leave GitHub release creation off."
+                exit 1
+              fi
+              if [[ -z "$tag_sha" ]] && jq -e --arg tag "$tag" --arg sha "$GITHUB_SHA" \
+                  'any(.[]; .tag_name == $tag and (.draft != true or .target_commitish != $sha))' \
+                  <<< "$releases" >/dev/null; then
+                echo "::error::Existing GitHub release $tag cannot be matched to the built commit."
+                exit 1
+              fi
+            done
+          fi
+
+          printf 'image_tag=%s\ngithub_tag=%s\nrun_attempt=%s\n' \
+            "$image_tag" "$github_tag" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Release ${{ matrix.image }}
+    needs: preflight
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(inputs.image == 'all' && '["krkn-ai","krkn-ai-operator","krkn-ai-service"]' || format('["{0}"]', inputs.image)) }}
+    env:
+      IMAGE_REPOSITORY: quay.io/krkn-chaos/${{ matrix.image }}
+      IMAGE_PLATFORM: linux/amd64
+      IMAGE_TAG: ${{ needs.preflight.outputs.image_tag }}
+    steps:
+      - name: Select Containerfile
+        id: release
+        env:
+          IMAGE: ${{ matrix.image }}
+          PREFLIGHT_ATTEMPT: ${{ needs.preflight.outputs.run_attempt }}
+        run: |
+          set -euo pipefail
+          if [[ "$PREFLIGHT_ATTEMPT" != "$GITHUB_RUN_ATTEMPT" ]]; then
+            echo "::error::Re-run all jobs to revalidate the release before rebuilding images."
+            exit 1
+          fi
           case "$IMAGE" in
             krkn-ai) file=containers/Containerfile ;;
             krkn-ai-operator) file=containers/Containerfile.operator ;;
@@ -105,7 +183,7 @@ jobs:
           tags: ${{ env.IMAGE_REPOSITORY }}:staging-${{ github.run_id }}-${{ github.run_attempt }}
           provenance: false
           build-args: |
-            SETUPTOOLS_SCM_PRETEND_VERSION=${{ inputs.tag }}
+            SETUPTOOLS_SCM_PRETEND_VERSION=${{ env.IMAGE_TAG }}
 
       - name: Set immutable image reference
         env:
@@ -147,8 +225,8 @@ jobs:
             --output "cyclonedx-json=$reports/sbom.cdx.json"
           grype "sbom:$reports/sbom.syft.json" --output json --file "$reports/grype.json"
           jq -n --arg image "$IMAGE_REF" --arg platform "$IMAGE_PLATFORM" \
-            --arg scanned_at "$(date -u +%FT%TZ)" \
-            '{image: $image, platform: $platform, scanned_at: $scanned_at}' \
+            --arg scanned_at "$(date -u +%FT%TZ)" --arg commit "$GITHUB_SHA" \
+            '{image: $image, platform: $platform, scanned_at: $scanned_at, source_commit: $commit}' \
             > "$reports/image.json"
           {
             printf '### Image audit: `%s`\n\n' "$IMAGE_REF"
@@ -196,11 +274,30 @@ jobs:
 
       - name: Promote verified digest
         env:
-          RELEASE_TAG: ${{ inputs.tag }}
           PUSH_LATEST: ${{ inputs.push_latest }}
+          OVERWRITE_VERSION: ${{ inputs.overwrite_version }}
         run: |
           set -euo pipefail
-          tags=("$IMAGE_REPOSITORY:$RELEASE_TAG")
+          version_ref="$IMAGE_REPOSITORY:$IMAGE_TAG"
+          expected_digest="${IMAGE_REF##*@}"
+          existing_digest=$(curl --fail --silent --show-error --retry 3 --get \
+            --data-urlencode "specificTag=$IMAGE_TAG" --data 'onlyActiveTags=true' \
+            "https://quay.io/api/v1/repository/${IMAGE_REPOSITORY#quay.io/}/tag/" |
+            jq -er --arg tag "$IMAGE_TAG" '
+              if (.tags | type) != "array" then error("Missing Quay tag list")
+              else [.tags[] | select(.name == $tag)] |
+                if length == 0 then ""
+                else .[0].manifest_digest | select(test("^sha256:[0-9a-f]{64}$"))
+                end
+              end')
+          tags=()
+          if [[ "$existing_digest" != "$expected_digest" ]]; then
+            if [[ -n "$existing_digest" && "$OVERWRITE_VERSION" != true ]]; then
+              echo "::error::$version_ref already points to $existing_digest. Select overwrite_version to replace it."
+              exit 1
+            fi
+            tags+=("$version_ref")
+          fi
           if [[ "$PUSH_LATEST" == "true" ]]; then
             tags+=("$IMAGE_REPOSITORY:latest")
           fi
@@ -209,24 +306,25 @@ jobs:
           for tag in "${tags[@]}"; do
             docker buildx imagetools create --prefer-index=false --tag "$tag" "$IMAGE_REF"
             actual_digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag")
-            if [[ "$actual_digest" != "${IMAGE_REF##*@}" ]]; then
+            if [[ "$actual_digest" != "$expected_digest" ]]; then
               echo "::error::Promoted tag $tag does not resolve to the verified digest."
               exit 1
             fi
             printf '\nPublished `%s` at `%s`.\n' "$tag" "$actual_digest" >> "$GITHUB_STEP_SUMMARY"
           done
+          if [[ -n "$existing_digest" && "$existing_digest" != "$expected_digest" ]]; then
+            printf '\nReplaced `%s` (previous digest `%s`). Earlier audit snapshots still refer to their original digests.\n' \
+              "$version_ref" "$existing_digest" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
   github-release:
     name: Publish GitHub release
-    needs: build
+    needs: [preflight, build]
     if: ${{ inputs.create_github_release }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
       contents: write
-    concurrency:
-      group: github-release-${{ inputs.tag }}
-      cancel-in-progress: false
     steps:
       - name: Check out release commit
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
@@ -238,11 +336,15 @@ jobs:
           path: ${{ runner.temp }}/image-audits
           merge-multiple: false
 
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
+
       - name: Create release or attach reports to existing release
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag }}
+          RELEASE_TAG: ${{ needs.preflight.outputs.github_tag }}
+          IMAGE_TAG: ${{ needs.preflight.outputs.image_tag }}
           IMAGE: ${{ inputs.image }}
         run: |
           set -euo pipefail
@@ -254,17 +356,36 @@ jobs:
           if [[ "$IMAGE" == "all" ]]; then
             images=(krkn-ai krkn-ai-operator krkn-ai-service)
           fi
-          assets=()
+          reports_to_upload=()
+          metadata_to_upload=()
           for image in "${images[@]}"; do
+            source_dir="$reports/image-audit-$image"
+            repository="quay.io/krkn-chaos/$image"
+            digest=$(jq -er --arg repo "$repository@" --arg sha "$GITHUB_SHA" '
+              select(.source_commit == $sha) | .image |
+              select(startswith($repo)) | ltrimstr($repo) |
+              select(test("^sha256:[0-9a-f]{64}$"))
+            ' "$source_dir/image.json")
+            published_digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$repository:$IMAGE_TAG")
+            if [[ "$published_digest" != "$digest" ]]; then
+              echo "::error::Audit for $repository:$IMAGE_TAG describes $digest, but Quay serves $published_digest."
+              exit 1
+            fi
+            digest_hex="${digest#sha256:}"
+            snapshot="$image-${digest_hex:0:12}-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
             for file in sbom.cdx.json grype.json image.json; do
-              source="$reports/image-audit-$image/$file"
+              source="$source_dir/$file"
               if [[ ! -s "$source" ]]; then
                 echo "::error::Missing release report: $image/$file"
                 exit 1
               fi
-              asset="$assets_dir/$image.$file"
+              asset="$assets_dir/$snapshot.$file"
               cp "$source" "$asset"
-              assets+=("$asset")
+              if [[ "$file" == image.json ]]; then
+                metadata_to_upload+=("$asset")
+              else
+                reports_to_upload+=("$asset")
+              fi
             done
           done
 
@@ -281,20 +402,27 @@ jobs:
           fi
 
           run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          if release=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish,body 2>/dev/null); then
-            if [[ -z "$tag_sha" ]] && ! jq -e --arg sha "$GITHUB_SHA" \
-                '.isDraft and .targetCommitish == $sha' <<< "$release" >/dev/null; then
-              echo "::error::Existing release $RELEASE_TAG cannot be matched to the built commit."
-              exit 1
-            fi
-            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
-            if jq -e --arg link "[image build]($run_url)" \
-                '.isDraft and ((.body // "") | contains($link))' <<< "$release" >/dev/null; then
-              gh release edit "$RELEASE_TAG" --draft=false
-            fi
-          else
-            notes="Image audit assets contain the CycloneDX SBOM, Grype report, and image digest and scan time. See the [image build]($run_url)."
-            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" \
+          release=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
+            jq -c --arg tag "$RELEASE_TAG" '[.[][] | select(.tag_name == $tag)][0]')
+          if [[ "$IMAGE" != all ]] && ! jq -e '.draft == false' <<< "$release" >/dev/null; then
+            echo "::error::Select all images when publishing a new GitHub release."
+            exit 1
+          fi
+          if [[ "$release" == null ]]; then
+            notes="Use the image metadata assets to match each CycloneDX SBOM and Grype report to the scanned digest and source commit. Hotfixes may move a Quay tag; earlier audit snapshots remain available. See the [image build]($run_url)."
+            gh release create "$RELEASE_TAG" --draft --target "$GITHUB_SHA" \
               --title "Krkn-AI $RELEASE_TAG" --notes "$notes" --generate-notes
+            release=$(gh release view "$RELEASE_TAG" --json isDraft,body,targetCommitish |
+              jq -c '{draft: .isDraft, body, target_commitish: .targetCommitish}')
+          elif [[ -z "$tag_sha" ]] && ! jq -e --arg sha "$GITHUB_SHA" \
+              '.draft and .target_commitish == $sha' <<< "$release" >/dev/null; then
+            echo "::error::Existing release $RELEASE_TAG cannot be matched to the built commit."
+            exit 1
+          fi
+          gh release upload "$RELEASE_TAG" "${reports_to_upload[@]}"
+          gh release upload "$RELEASE_TAG" "${metadata_to_upload[@]}"
+          if jq -e --arg link "[image build]($run_url)" \
+              '.draft and ((.body // "") | contains($link))' <<< "$release" >/dev/null; then
+            gh release edit "$RELEASE_TAG" --draft=false
           fi
           gh release view "$RELEASE_TAG" --json url --jq '"GitHub release: " + .url' >> "$GITHUB_STEP_SUMMARY"

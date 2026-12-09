@@ -43,15 +43,6 @@ infra_registry="mirror.gcr.io/library" # mirror for Docker Hub official images (
 temp_dir="./tmp"
 mkdir -p $temp_dir
 
-post_renderer=""
-cleanup() {
-  [ -n "$post_renderer" ] && rm -f "$post_renderer"
-  echo "Script finished."
-}
-
-# Trap for exit signals and errors
-trap cleanup EXIT
-
 # Switch to the temporary directory
 cd "$temp_dir"
 echo "Switched to directory: $PWD"
@@ -67,6 +58,16 @@ fi
 cd $repo_dir
 echo "Switched to cloned directory: $PWD"
 
+# Replace the hardcoded image registries without modifying the cached chart.
+chart_dir=$(mktemp -d)
+trap 'rm -rf -- "$chart_dir"' EXIT
+cp -R "$helm_chart"/. "$chart_dir"/
+sed -i \
+    -e "s|image: redis:|image: ${infra_registry}/redis:|" \
+    -e "s|image: rabbitmq:|image: ${infra_registry}/rabbitmq:|" \
+    "$chart_dir/templates/redis-statefulset.yaml" \
+    "$chart_dir/templates/rabbitmq-deployment.yaml"
+
 # Setup Namespace
 if [ "$is_openshift" = "true" ]; then
     # Based on https://github.com/instana/robot-shop/tree/master/OpenShift
@@ -79,20 +80,9 @@ else
     kubectl get ns $namespace || kubectl create ns $namespace
 fi
 
-# Post-renderer to redirect hardcoded redis/rabbitmq images to the mirror registry
-post_renderer=$(mktemp)
-cat > "$post_renderer" << POSTRENDER
-#!/bin/bash
-sed "s|image: redis:|image: ${infra_registry}/redis:|g
-     s|image: rabbitmq:|image: ${infra_registry}/rabbitmq:|g"
-POSTRENDER
-chmod +x "$post_renderer"
-
 # Install Helm Chart
-cd $helm_chart
-helm upgrade -i $chart_name \
+helm upgrade --install "$chart_name" "$chart_dir" \
   --set openshift="$is_openshift" \
   --set image.repo="$image_repo" \
-  --post-renderer "$post_renderer" \
-  --namespace "$namespace" .
+  --namespace "$namespace"
 echo "Installed helm chart '$chart_name' in namespace '$namespace'"

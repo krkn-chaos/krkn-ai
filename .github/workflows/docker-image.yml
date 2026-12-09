@@ -6,6 +6,7 @@ on:
       tag:
         description: "Release version and image tag (e.g. 0.0.3)"
         required: true
+        type: string
       image:
         description: "Image to build and push"
         required: true
@@ -21,26 +22,43 @@ on:
         required: false
         type: boolean
         default: false
+      create_github_release:
+        description: "Create a GitHub release and attach the image audit reports"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
 
 jobs:
   build:
+    name: Release ${{ matrix.image }}
     environment: production
     runs-on: ubuntu-latest
-    # Releases are intentionally manual, but only the protected main ref may
-    # publish or sign production images.
+    timeout-minutes: 60
     if: ${{ github.ref == 'refs/heads/main' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ${{ fromJSON(inputs.image == 'all' && '["krkn-ai","krkn-ai-operator","krkn-ai-service"]' || format('["{0}"]', inputs.image)) }}
+    concurrency:
+      group: release-${{ matrix.image }}
+      cancel-in-progress: false
+    env:
+      IMAGE_REPOSITORY: quay.io/krkn-chaos/${{ matrix.image }}
+      IMAGE_PLATFORM: linux/amd64
     steps:
-      - name: Validate release tag
+      - name: Validate release tag and select Containerfile
+        id: release
         env:
           RELEASE_TAG: ${{ inputs.tag }}
+          IMAGE: ${{ matrix.image }}
         run: |
           set -euo pipefail
           export LC_ALL=C
           if [[ ! "$RELEASE_TAG" =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}$ ]]; then
-            echo "::error::Invalid image tag: use 1-128 ASCII letters, digits, underscores, periods or hyphens; do not start with a period or hyphen."
+            echo "::error::Invalid image tag: use 1-128 ASCII letters, digits, underscores, periods or hyphens."
             exit 1
           fi
           python3 -m pip install --quiet --target "$RUNNER_TEMP/release-tag-validation" packaging
@@ -53,129 +71,230 @@ jobs:
           except InvalidVersion:
               raise SystemExit("::error::Image tag must also be a valid Python version (e.g. 1.2.3 or 1.2.3rc1).")
           PY
-
-      - name: Determine tags
-        id: tags
-        env:
-          RELEASE_TAG: ${{ inputs.tag }}
-          PUSH_LATEST: ${{ inputs.push_latest }}
-        run: |
-          set -euo pipefail
-          TAGS="quay.io/krkn-chaos/krkn-ai:${RELEASE_TAG}"
-          OPERATOR_TAGS="quay.io/krkn-chaos/krkn-ai-operator:${RELEASE_TAG}"
-          SERVICE_TAGS="quay.io/krkn-chaos/krkn-ai-service:${RELEASE_TAG}"
-          if [ "$PUSH_LATEST" = "true" ]; then
-            TAGS="${TAGS},quay.io/krkn-chaos/krkn-ai:latest"
-            OPERATOR_TAGS="${OPERATOR_TAGS},quay.io/krkn-chaos/krkn-ai-operator:latest"
-            SERVICE_TAGS="${SERVICE_TAGS},quay.io/krkn-chaos/krkn-ai-service:latest"
-          fi
-          echo "tags=${TAGS}" >> "$GITHUB_OUTPUT"
-          echo "operator_tags=${OPERATOR_TAGS}" >> "$GITHUB_OUTPUT"
-          echo "service_tags=${SERVICE_TAGS}" >> "$GITHUB_OUTPUT"
-          echo "image=quay.io/krkn-chaos/krkn-ai:${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "operator_image=quay.io/krkn-chaos/krkn-ai-operator:${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
-          echo "service_image=quay.io/krkn-chaos/krkn-ai-service:${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          case "$IMAGE" in
+            krkn-ai) file=containers/Containerfile ;;
+            krkn-ai-operator) file=containers/Containerfile.operator ;;
+            krkn-ai-service) file=containers/Containerfile.server ;;
+            *) exit 1 ;;
+          esac
+          echo "containerfile=$file" >> "$GITHUB_OUTPUT"
 
       - name: Check out code
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
-      # Docker actions track major tags for automatic updates; these refs are mutable.
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Login to Quay
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3
         with:
           registry: quay.io
           username: ${{ secrets.QUAY_USERNAME }}
           password: ${{ secrets.QUAY_PASSWORD }}
 
-      - name: Install cosign
-        uses: sigstore/cosign-installer@v4.1.2
-
-      - name: Build and push krkn-ai image
-        id: build-ai
-        if: ${{ inputs.image == 'krkn-ai' || inputs.image == 'all' }}
-        uses: docker/build-push-action@v5
+      - name: Build and push staging image
+        id: build
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5
         with:
           context: .
-          file: containers/Containerfile
+          file: ${{ steps.release.outputs.containerfile }}
+          platforms: ${{ env.IMAGE_PLATFORM }}
           push: true
-          tags: ${{ steps.tags.outputs.tags }}
+          tags: ${{ env.IMAGE_REPOSITORY }}:staging-${{ github.run_id }}-${{ github.run_attempt }}
           provenance: false
           build-args: |
             SETUPTOOLS_SCM_PRETEND_VERSION=${{ inputs.tag }}
 
-      # Sign the immutable digest emitted by Buildx, never a mutable tag.
-      - name: Sign krkn-ai image with cosign
-        if: ${{ inputs.image == 'krkn-ai' || inputs.image == 'all' }}
+      - name: Set immutable image reference
         env:
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-          IMAGE: ${{ steps.tags.outputs.image }}
-          DIGEST: ${{ steps.build-ai.outputs.digest }}
+          DIGEST: ${{ steps.build.outputs.digest }}
         run: |
           set -euo pipefail
-          REF="${IMAGE%:*}@${DIGEST}"
-          echo "Signing ${REF}"
-          cosign sign --yes --signing-config "${GITHUB_WORKSPACE}/.github/cosign/signing-config.json" --key env://COSIGN_PRIVATE_KEY "${REF}"
-          cosign public-key --key env://COSIGN_PRIVATE_KEY > /tmp/cosign.pub
-          cosign verify --insecure-ignore-tlog=true --key /tmp/cosign.pub "${REF}"
+          if [[ ! "$DIGEST" =~ ^sha256:[a-f0-9]{64}$ ]]; then
+            echo "::error::Buildx did not return a valid image digest."
+            exit 1
+          fi
+          echo "IMAGE_REF=$IMAGE_REPOSITORY@$DIGEST" >> "$GITHUB_ENV"
 
-      - name: Build and push krkn-ai operator image
-        id: build-operator
-        if: ${{ inputs.image == 'krkn-ai-operator' || inputs.image == 'all' }}
-        uses: docker/build-push-action@v5
+      - name: Install Syft and Grype
+        run: |
+          set -euo pipefail
+          tools="$RUNNER_TEMP/audit-bin"
+          mkdir -p "$tools"
+          install_tool() {
+            local name="$1" version="$2" checksum="$3" archive
+            archive="$RUNNER_TEMP/${name}_${version}_linux_amd64.tar.gz"
+            curl --fail --silent --show-error --location --retry 3 \
+              "https://github.com/anchore/$name/releases/download/v$version/${archive##*/}" \
+              --output "$archive"
+            printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check
+            tar -xzf "$archive" -C "$tools" "$name"
+          }
+          install_tool syft 1.57.2 ad92bd3ec1b94a3df01d4d0aec199afa9c42b72e86da436ff5f837914d32706b
+          install_tool grype 0.121.3 e9da18cc1429e786722e32161288103600efffd8e483c90761f90485bd1bec85
+          echo "$tools" >> "$GITHUB_PATH"
+
+      - name: Generate SBOM and scan image
+        id: audit
+        run: |
+          set -euo pipefail
+          reports="$RUNNER_TEMP/image-audit"
+          mkdir -p "$reports"
+          syft scan "registry:$IMAGE_REF" --platform "$IMAGE_PLATFORM" \
+            --output "syft-json=$reports/sbom.syft.json" \
+            --output "cyclonedx-json=$reports/sbom.cdx.json"
+          grype "sbom:$reports/sbom.syft.json" --output json --file "$reports/grype.json"
+          jq -n --arg image "$IMAGE_REF" --arg platform "$IMAGE_PLATFORM" \
+            --arg scanned_at "$(date -u +%FT%TZ)" \
+            '{image: $image, platform: $platform, scanned_at: $scanned_at}' \
+            > "$reports/image.json"
+          {
+            printf '### Image audit: `%s`\n\n' "$IMAGE_REF"
+            jq -er '
+              if (.matches | type) != "array" then error("Grype report is missing matches") else
+                .matches as $matches
+                | "- Total findings: \($matches | length)",
+                  ($matches | group_by(.vulnerability.severity)[] |
+                    "- \(.[0].vulnerability.severity): \(length)")
+              end
+            ' "$reports/grype.json"
+            printf '\nFindings are reported for review. A scan or verification error blocks promotion.\n'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload image audit reports
+        if: ${{ !cancelled() && steps.audit.outcome != 'skipped' }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          context: .
-          file: containers/Containerfile.operator
-          push: true
-          tags: ${{ steps.tags.outputs.operator_tags }}
-          provenance: false
-          build-args: |
-            SETUPTOOLS_SCM_PRETEND_VERSION=${{ inputs.tag }}
+          name: image-audit-${{ matrix.image }}
+          path: |
+            ${{ runner.temp }}/image-audit/sbom.cdx.json
+            ${{ runner.temp }}/image-audit/grype.json
+            ${{ runner.temp }}/image-audit/image.json
+          if-no-files-found: warn
+          overwrite: true
 
+      - name: Install Cosign
+        uses: sigstore/cosign-installer@6f9f17788090df1f26f669e9d70d6ae9567deba6 # v4.1.2
 
-      - name: Sign krkn-ai operator image with cosign
-        if: ${{ inputs.image == 'krkn-ai-operator' || inputs.image == 'all' }}
+      - name: Sign and verify the image and SBOM
         env:
           COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
           COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-          IMAGE: ${{ steps.tags.outputs.operator_image }}
-          DIGEST: ${{ steps.build-operator.outputs.digest }}
         run: |
           set -euo pipefail
-          REF="${IMAGE%:*}@${DIGEST}"
-          echo "Signing ${REF}"
-          cosign sign --yes --signing-config "${GITHUB_WORKSPACE}/.github/cosign/signing-config.json" --key env://COSIGN_PRIVATE_KEY "${REF}"
-          cosign public-key --key env://COSIGN_PRIVATE_KEY > /tmp/cosign.pub
-          cosign verify --insecure-ignore-tlog=true --key /tmp/cosign.pub "${REF}"
-      - name: Build and push krkn-ai-service image
-        id: build-service
-        if: ${{ inputs.image == 'krkn-ai-service' || inputs.image == 'all' }}
-        uses: docker/build-push-action@v5
+          config="$GITHUB_WORKSPACE/.github/cosign/signing-config.json"
+          public_key="$RUNNER_TEMP/cosign.pub"
+          cosign public-key --key env://COSIGN_PRIVATE_KEY > "$public_key"
+          cosign sign --yes --signing-config "$config" --key env://COSIGN_PRIVATE_KEY "$IMAGE_REF"
+          cosign verify --insecure-ignore-tlog=true --key "$public_key" "$IMAGE_REF"
+          cosign attest --yes --signing-config "$config" --key env://COSIGN_PRIVATE_KEY \
+            --type cyclonedx --predicate "$RUNNER_TEMP/image-audit/sbom.cdx.json" "$IMAGE_REF"
+          cosign verify-attestation --insecure-ignore-tlog=true --key "$public_key" \
+            --type cyclonedx "$IMAGE_REF" > /dev/null
+
+      - name: Promote verified digest
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          PUSH_LATEST: ${{ inputs.push_latest }}
+        run: |
+          set -euo pipefail
+          tags=("$IMAGE_REPOSITORY:$RELEASE_TAG")
+          if [[ "$PUSH_LATEST" == "true" ]]; then
+            tags+=("$IMAGE_REPOSITORY:latest")
+          fi
+
+          # Preserve a single-platform manifest as-is instead of wrapping it in an index.
+          for tag in "${tags[@]}"; do
+            docker buildx imagetools create --prefer-index=false --tag "$tag" "$IMAGE_REF"
+            actual_digest=$(docker buildx imagetools inspect --format '{{.Manifest.Digest}}' "$tag")
+            if [[ "$actual_digest" != "${IMAGE_REF##*@}" ]]; then
+              echo "::error::Promoted tag $tag does not resolve to the verified digest."
+              exit 1
+            fi
+            printf '\nPublished `%s` at `%s`.\n' "$tag" "$actual_digest" >> "$GITHUB_STEP_SUMMARY"
+          done
+
+  github-release:
+    name: Publish GitHub release
+    needs: build
+    if: ${{ inputs.create_github_release }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    concurrency:
+      group: github-release-${{ inputs.tag }}
+      cancel-in-progress: false
+    steps:
+      - name: Check out release commit
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Download image audit reports
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
-          context: .
-          file: containers/Containerfile.server
-          push: true
-          tags: ${{ steps.tags.outputs.service_tags }}
-          provenance: false
-          build-args: |
-            SETUPTOOLS_SCM_PRETEND_VERSION=${{ inputs.tag }}
+          pattern: image-audit-*
+          path: ${{ runner.temp }}/image-audits
+          merge-multiple: false
 
-      - name: Sign krkn-ai service image with cosign
-        if: ${{ inputs.image == 'krkn-ai-service' || inputs.image == 'all' }}
+      - name: Create release or attach reports to existing release
         env:
-          COSIGN_PRIVATE_KEY: ${{ secrets.COSIGN_PRIVATE_KEY }}
-          COSIGN_PASSWORD: ${{ secrets.COSIGN_PASSWORD }}
-          IMAGE: ${{ steps.tags.outputs.service_image }}
-          DIGEST: ${{ steps.build-service.outputs.digest }}
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          IMAGE: ${{ inputs.image }}
         run: |
           set -euo pipefail
-          REF="${IMAGE%:*}@${DIGEST}"
-          echo "Signing ${REF}"
-          cosign sign --yes --signing-config "${GITHUB_WORKSPACE}/.github/cosign/signing-config.json" --key env://COSIGN_PRIVATE_KEY "${REF}"
-          cosign public-key --key env://COSIGN_PRIVATE_KEY > /tmp/cosign.pub
-          cosign verify --insecure-ignore-tlog=true --key /tmp/cosign.pub "${REF}"
+          reports="$RUNNER_TEMP/image-audits"
+          assets_dir="$RUNNER_TEMP/release-assets"
+          mkdir -p "$assets_dir"
+
+          images=("$IMAGE")
+          if [[ "$IMAGE" == "all" ]]; then
+            images=(krkn-ai krkn-ai-operator krkn-ai-service)
+          fi
+          assets=()
+          for image in "${images[@]}"; do
+            for file in sbom.cdx.json grype.json image.json; do
+              source="$reports/image-audit-$image/$file"
+              if [[ ! -s "$source" ]]; then
+                echo "::error::Missing release report: $image/$file"
+                exit 1
+              fi
+              asset="$assets_dir/$image.$file"
+              cp "$source" "$asset"
+              assets+=("$asset")
+            done
+          done
+
+          tag_ref="refs/tags/$RELEASE_TAG"
+          tag_refs=$(git ls-remote origin "$tag_ref" "$tag_ref^{}")
+          tag_sha=$(awk -v ref="$tag_ref" '
+            $2 == ref { tag = $1 }
+            $2 == ref "^{}" { peeled = $1 }
+            END { print (peeled ? peeled : tag) }
+          ' <<< "$tag_refs")
+          if [[ -n "$tag_sha" && "$tag_sha" != "$GITHUB_SHA" ]]; then
+            echo "::error::Git tag $RELEASE_TAG points to $tag_sha, not the built commit $GITHUB_SHA."
+            exit 1
+          fi
+
+          run_url="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          if release=$(gh release view "$RELEASE_TAG" --json isDraft,targetCommitish,body 2>/dev/null); then
+            if [[ -z "$tag_sha" ]] && ! jq -e --arg sha "$GITHUB_SHA" \
+                '.isDraft and .targetCommitish == $sha' <<< "$release" >/dev/null; then
+              echo "::error::Existing release $RELEASE_TAG cannot be matched to the built commit."
+              exit 1
+            fi
+            gh release upload "$RELEASE_TAG" "${assets[@]}" --clobber
+            if jq -e --arg link "[image build]($run_url)" \
+                '.isDraft and ((.body // "") | contains($link))' <<< "$release" >/dev/null; then
+              gh release edit "$RELEASE_TAG" --draft=false
+            fi
+          else
+            notes="Image audit assets contain the CycloneDX SBOM, Grype report, and image digest and scan time. See the [image build]($run_url)."
+            gh release create "$RELEASE_TAG" "${assets[@]}" --target "$GITHUB_SHA" \
+              --title "Krkn-AI $RELEASE_TAG" --notes "$notes" --generate-notes
+          fi
+          gh release view "$RELEASE_TAG" --json url --jq '"GitHub release: " + .url' >> "$GITHUB_STEP_SUMMARY"

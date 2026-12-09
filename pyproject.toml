@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "setuptools-scm>=8", "wheel"]
+requires = ["setuptools>=84.2.1", "setuptools-scm>=8", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -15,15 +15,15 @@ dependencies = [
   "numpy",
   "pandas==2.2.3",
   "pydantic==2.11.4",
-  "requests",
+  "requests>=2.34.2",
   "click",
   "pyyaml",
   "seaborn",
   "plotly>=6.6.0",
-  "streamlit>=1.55.0",
+  "streamlit>=1.68.0",
   "kubernetes>=34.1.0,<36",
   "krkn-lib @ git+https://github.com/krkn-chaos/krkn-lib@3066412bd5263f92a6d220d1aa7a96d18835601f",
-  "setuptools",
+  "setuptools>=84.2.1",
   "rich",
   "fastapi",
   "uvicorn[standard]"
@@ -42,6 +42,18 @@ dev = [
   "notebook",
   "jupyterlab",
   "beautifulsoup4",
+]
+
+[tool.uv]
+constraint-dependencies = [
+  "anyio>=4.16.0",
+  "certifi>=2026.11.20",
+  "cryptography>=51.0.1",
+  "idna>=3.21",
+  "oauthlib>=4.0.1",
+  "pillow>=13.0.0",
+  "pyasn1>=0.6.5",
+  "tornado>=6.6.2",
 ]
 
 [tool.setuptools_scm]

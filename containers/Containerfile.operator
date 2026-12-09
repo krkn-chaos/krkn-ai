@@ -1,6 +1,6 @@
 # Build dependencies in a separate stage so the operator runtime contains no
 # Podman, krknctl, oc, git, compiler toolchain, or uv executable.
-FROM python:3.12-slim-bookworm AS builder
+FROM python:3.12-slim-trixie AS builder
 
 WORKDIR /app
 
@@ -22,7 +22,7 @@ ENV SETUPTOOLS_SCM_PRETEND_VERSION=${SETUPTOOLS_SCM_PRETEND_VERSION}
 
 RUN uv sync --frozen --no-dev --no-editable
 
-FROM python:3.12-slim-bookworm AS runtime
+FROM python:3.12-slim-trixie AS runtime
 
 LABEL org.opencontainers.image.title="Krkn-AI Operator Runner" \
       org.opencontainers.image.description="Krkn-AI Kubernetes operator runner" \
@@ -38,8 +38,10 @@ LABEL org.opencontainers.image.title="Krkn-AI Operator Runner" \
 WORKDIR /app
 
 RUN apt-get update \
+    && apt-get upgrade -y \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/* \
+    && python -m pip uninstall -y pip \
     && mkdir -p /input /output /tmp/.uv-cache \
     && chmod 0777 /output /tmp/.uv-cache
 

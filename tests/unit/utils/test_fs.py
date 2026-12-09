@@ -1,5 +1,7 @@
 """Tests for utils/fs.py"""
 
+import os
+import stat
 from pathlib import Path
 from unittest.mock import patch
 
@@ -784,11 +786,14 @@ class TestSaveDiscovery:
         assert "shop" in names
 
     def test_merge_into_nested_path_works(self, tmp_path):
-        """Merge works when output is in a nested directory created beforehand."""
-        nested_dir = tmp_path / "results" / "nested"
-        nested_dir.mkdir(parents=True)
-        path = str(nested_dir / "krkn-ai.yaml")
-        _write_existing(path, ClusterComponents(namespaces=[Namespace(name="shop")]))
+        """Merge works for a nested output path without pre-creating directories."""
+        path = str(tmp_path / "results" / "nested" / "krkn-ai.yaml")
+        save_discovery(
+            path,
+            "skip",
+            ClusterComponents(namespaces=[Namespace(name="shop")]),
+            KUBECONFIG,
+        )
         discovered = ClusterComponents(namespaces=[Namespace(name="pay")])
         save_discovery(path, "merge", discovered, KUBECONFIG)
         data = yaml.safe_load(open(path))
@@ -817,3 +822,30 @@ class TestSaveDiscovery:
 
         with pytest.raises(ValueError, match=str(blocker)):
             save_discovery(path, "skip", components, KUBECONFIG)
+
+    def test_fresh_write_matches_open_permissions(self, tmp_path):
+        """Fresh write uses standard umask permissions rather than mkstemp 0600."""
+        plain = tmp_path / "plain.yaml"
+        plain.write_text("", encoding="utf-8")
+        expected_mode = stat.S_IMODE(os.stat(plain).st_mode)
+
+        output = tmp_path / "krkn-ai.yaml"
+        components = ClusterComponents(namespaces=[Namespace(name="shop")])
+        save_discovery(str(output), "skip", components, KUBECONFIG)
+        assert stat.S_IMODE(os.stat(output).st_mode) == expected_mode
+
+    def test_overwrite_preserves_symlink_and_mode(self, tmp_path):
+        """Writing through a symlink updates the target without replacing the link."""
+        target = tmp_path / "real.yaml"
+        target.write_text("original: true\n", encoding="utf-8")
+        os.chmod(target, 0o640)
+        link = tmp_path / "krkn-ai.yaml"
+        link.symlink_to(target)
+
+        components = ClusterComponents(namespaces=[Namespace(name="shop")])
+        save_discovery(str(link), "overwrite", components, KUBECONFIG)
+
+        assert link.is_symlink()
+        assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+        data = yaml.safe_load(target.read_text(encoding="utf-8"))
+        assert [n["name"] for n in data["cluster_components"]["namespaces"]] == ["shop"]

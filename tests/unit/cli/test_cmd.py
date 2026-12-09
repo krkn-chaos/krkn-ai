@@ -940,3 +940,31 @@ class TestDiscoverCommand:
             assert result.exit_code != 0
         finally:
             os.unlink(kubeconfig_path)
+
+    def test_discover_exits_with_error_on_unwritable_output_path(
+        self, tmp_path, mock_cluster_components
+    ):
+        """Unwritable output path logs a readable error and exits with code 1."""
+        kubeconfig = tmp_path / "kubeconfig"
+        kubeconfig.touch()
+        blocker = tmp_path / "not_a_dir"
+        blocker.write_text("file", encoding="utf-8")
+        output_path = blocker / "krkn-ai.yaml"
+
+        with (
+            patch("krkn_ai.cli.cmd.ClusterManager") as cluster,
+            patch("krkn_ai.cli.cmd.get_logger") as get_logger,
+        ):
+            cluster.return_value.discover_components.return_value = (
+                mock_cluster_components
+            )
+            result = CliRunner().invoke(
+                main,
+                ["discover", "-k", str(kubeconfig), "-o", str(output_path)],
+            )
+
+        assert result.exit_code == 1
+        assert isinstance(result.exception, SystemExit)
+        error = get_logger.return_value.error
+        error.assert_called_once()
+        assert str(blocker) in str(error.call_args)

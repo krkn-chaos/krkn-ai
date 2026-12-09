@@ -10,6 +10,7 @@ from pydantic import ValidationError
 from krkn_ai.models.config import ConfigFile, FitnessFunction, ParameterValue
 from krkn_ai.models.cluster_components import ClusterComponents
 from krkn_ai.templates.generator import create_krkn_ai_template
+from krkn_ai.utils.atomic import atomic_write_text
 from krkn_ai.utils.logger import get_logger
 
 logger = get_logger(__name__)
@@ -271,19 +272,6 @@ def _build_merged_config(
     )
 
 
-def _write_text(output: str, content: str) -> None:
-    """Create missing parent directories and write text to output."""
-    parent = os.path.dirname(output) or "."
-    try:
-        os.makedirs(parent, exist_ok=True)
-        with open(output, "w", encoding="utf-8") as f:
-            f.write(content)
-    except OSError as e:
-        raise ValueError(
-            f"Cannot write output file '{output}' (directory '{parent}'): {e}"
-        ) from e
-
-
 def _write_fresh(
     output: str,
     components: ClusterComponents,
@@ -303,7 +291,13 @@ def _write_fresh(
         fitness_queries=fitness_queries,
         genetic=genetic,
     )
-    _write_text(output, template)
+    try:
+        atomic_write_text(output, template)
+    except OSError as e:
+        parent = os.path.dirname(output) or "."
+        raise ValueError(
+            f"Cannot write output file '{output}' (directory '{parent}'): {e}"
+        ) from e
     logger.info("Saved component configuration to %s", output)
 
 
@@ -335,7 +329,13 @@ def save_discovery(
         )
         if text is None:
             return
-        _write_text(output, text)
+        try:
+            atomic_write_text(output, text)
+        except OSError as e:
+            parent = os.path.dirname(output) or "."
+            raise ValueError(
+                f"Cannot write output file '{output}' (directory '{parent}'): {e}"
+            ) from e
         logger.info("Merged discovered components into %s", output)
         return
 

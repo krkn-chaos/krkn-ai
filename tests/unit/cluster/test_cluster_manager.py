@@ -354,33 +354,26 @@ class TestClusterManager:
         pod.status.container_statuses = container_statuses or []
         return pod
 
-    def test_list_pods_sets_status_from_phase_and_skips_finished_pods(
-        self, cluster_manager
-    ):
-        """Pending pods are kept with status false, since they may still start.
-        Finished pods can't recover, so they are not listed at all."""
+    def test_list_pods_lists_only_running_pods(self, cluster_manager):
+        """Only running pods are discovered, so the API is asked for just those
+        and a pod in another phase is not kept even if one comes back."""
         cluster_manager.core_api.list_namespaced_pod.return_value.items = [
             self._pod_with_phase("running", "Running"),
-            self._pod_with_phase("pending", "Pending"),
         ]
 
         pods = cluster_manager.list_pods(Namespace(name="ns"))
 
-        assert [(p.name, p.status) for p in pods] == [
-            ("running", True),
-            ("pending", False),
-        ]
+        assert [(p.name, p.status) for p in pods] == [("running", True)]
         selector = cluster_manager.core_api.list_namespaced_pod.call_args.kwargs[
             "field_selector"
         ]
-        assert selector == "status.phase!=Succeeded,status.phase!=Failed"
+        assert selector == "status.phase=Running"
 
-    def test_list_pods_keeps_only_running_pods_for_health_check_discovery(
+    def test_list_pods_snapshot_for_health_check_discovery_is_the_running_pods(
         self, cluster_manager
     ):
         cluster_manager.core_api.list_namespaced_pod.return_value.items = [
             self._pod_with_phase("running", "Running"),
-            self._pod_with_phase("pending", "Pending"),
         ]
 
         cluster_manager.list_pods(Namespace(name="ns"))

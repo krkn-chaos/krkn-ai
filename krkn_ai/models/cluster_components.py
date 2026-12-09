@@ -28,8 +28,8 @@ Container               its entry in the pod's container statuses   ``pod.status
 ======================  ==========================================  ==========================================
 
 A node that is ``Ready`` but cordoned counts as ``status: false``, because a
-pod can't be scheduled on it. Pods that have finished (``Succeeded`` or
-``Failed``) can't recover, so they are not discovered at all.
+pod can't be scheduled on it. Only running pods are discovered: a pod in any
+other phase (``Pending``, ``Succeeded``, ``Failed``) is left out.
 """
 
 from typing import Dict, List, Optional, Set, Tuple, Union

@@ -221,16 +221,13 @@ class ClusterManager:
             skip_pod_name_patterns, default_match_all=False
         )
 
-        # Pods that have finished can't recover, so only the others are listed.
-        # A pod that isn't running yet (Pending) is kept with status False.
+        # Only running pods are discovered. A pod that isn't running (Pending,
+        # Succeeded, Failed) is left out, as the maintainers asked in #562.
         pods = self.core_api.list_namespaced_pod(
-            namespace=namespace.name,
-            field_selector="status.phase!=Succeeded,status.phase!=Failed",
+            namespace=namespace.name, field_selector="status.phase=Running"
         ).items
-        # Health check discovery only looks at pods that are running.
-        self._pod_snapshot[namespace.name] = [
-            pod for pod in pods if self._pod_is_running(pod)
-        ]
+        # Health check discovery looks at the same pods.
+        self._pod_snapshot[namespace.name] = list(pods)
         pod_list = []
 
         for pod in pods:

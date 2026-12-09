@@ -90,3 +90,14 @@ class TestNodesThatAreDown:
             "kubernetes.io/hostname=control-plane",
             "kubernetes.io/hostname=worker-1",
         }
+
+    def test_node_label_choices_skip_a_node_without_a_hostname_label(self, nodes):
+        """A node with no hostname label has no selector krkn can resolve, so it
+        is not offered, rather than building one from the node name."""
+        nodes[2].status = False
+        del nodes[1].labels["kubernetes.io/hostname"]
+        components = ClusterComponents(nodes=nodes).get_active_components()
+
+        assert node_label_choices(components) == {
+            "kubernetes.io/hostname=control-plane",
+        }

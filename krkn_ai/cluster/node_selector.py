@@ -44,7 +44,12 @@ def node_label_choices(components: ClusterComponents) -> Set[str]:
     """
     nodes = [node for node in components.nodes if not node.disabled and node.status]
     if components.has_disabled_nodes:
-        return {hostname_selector(node) for node in nodes}
+        # A node without the hostname label has no selector krkn can resolve.
+        return {
+            hostname_selector(node)
+            for node in nodes
+            if "kubernetes.io/hostname" in node.labels
+        }
     return {f"{key}={value}" for node in nodes for key, value in node.labels.items()}
 
 

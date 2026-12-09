@@ -4,13 +4,15 @@ import time
 from dataclasses import dataclass
 from typing import Any, Optional
 
-from kubernetes import client, config as kube_config
+from kubernetes import client
+from kubernetes import config as kube_config
 from kubernetes.client.rest import ApiException
 from kubernetes.config.config_exception import ConfigException
 
 from krkn_ai.chaos_engines.cancellation import (
-    CancellationRequested,
     CANCELLATION_EVENT,
+    CANCELLATION_LOCK,
+    CancellationRequested,
     cancellation_requested,
     request_cancellation,
 )
@@ -19,7 +21,6 @@ from krkn_ai.models.config import ConfigFile
 from krkn_ai.models.scenario.base import CompositeScenario, Scenario
 from krkn_ai.registry import RegistryContext
 from krkn_ai.utils.logger import get_logger
-
 
 logger = get_logger(__name__)
 
@@ -157,6 +158,7 @@ class OperatorExecutor:
         self._timed_out = False
         self._cancellation_observed = False
         self._parent_identity_lost = False
+        self._parent_deletion_observed = False
         self.poll_interval = 5
         self._parent_monitor_stop = threading.Event()
         self._parent_monitor_thread: Optional[threading.Thread] = None
@@ -198,19 +200,24 @@ class OperatorExecutor:
         self._timed_out = False
         self._cancellation_observed = False
         self._parent_identity_lost = False
-        self._check_parent_intent()
         if cancellation_requested():
             raise CancellationRequested()
 
         body = self._to_scenariorun(scenario, generation_id, scenario_id)
-        created = self.co.create_namespaced_custom_object(
-            GROUP,
-            VERSION,
-            self.env.namespace,
-            PLURAL,
-            body,
-            _request_timeout=API_REQUEST_TIMEOUT,
-        )
+        self._check_parent_intent()
+        # Order the create RPC against cancellation published by the parent
+        # monitor. A create already in flight is handled by child polling.
+        with CANCELLATION_LOCK:
+            if cancellation_requested():
+                raise CancellationRequested()
+            created = self.co.create_namespaced_custom_object(
+                GROUP,
+                VERSION,
+                self.env.namespace,
+                PLURAL,
+                body,
+                _request_timeout=API_REQUEST_TIMEOUT,
+            )
         metadata = created.get("metadata", {})
         name = metadata["name"]
         child_uid = metadata.get("uid")
@@ -382,10 +389,10 @@ class OperatorExecutor:
             "spec": spec,
         }
 
-    def _check_parent_intent(self) -> bool:
+    def _check_parent_intent(self, *, deletion_only: bool = False) -> bool:
         if not self.env.orchestrator_pod_name:
             return False
-        if cancellation_requested():
+        if not deletion_only and cancellation_requested():
             return True
         try:
             parent = self.co.get_namespaced_custom_object(
@@ -397,25 +404,34 @@ class OperatorExecutor:
                 _request_timeout=API_REQUEST_TIMEOUT,
             )
         except ApiException as error:
-            if error.status == 404:
-                self._parent_identity_lost = True
-                request_cancellation()
-                return True
-            logger.warning(
-                "Unable to read parent KrknAIRun during cancellation monitor: %s", error
-            )
-            return False
+            if error.status != 404:
+                logger.warning(
+                    "Unable to read parent KrknAIRun during cancellation monitor: %s",
+                    error,
+                )
+                return False
+            parent = None
         except Exception as error:
             logger.warning(
                 "Unable to read parent KrknAIRun during cancellation monitor: %s", error
             )
             return False
 
-        metadata = parent.get("metadata", {})
+        metadata = parent.get("metadata", {}) if parent is not None else {}
         if metadata.get("uid") != self.env.run_uid:
+            if deletion_only:
+                return False
             self._parent_identity_lost = True
             request_cancellation()
             return True
+        if metadata.get("deletionTimestamp"):
+            with CANCELLATION_LOCK:
+                self._parent_deletion_observed = True
+                self._cancellation_observed = True
+                request_cancellation()
+            return True
+        if deletion_only:
+            return False
         status = parent.get("status", {})
         if parent.get("spec", {}).get("cancelRequested") or status.get("phase") in {
             "Cancelling",
@@ -492,14 +508,28 @@ class OperatorExecutor:
         stop_requested = False
         timeout_requested = False
         while True:
-            resource = self.co.get_namespaced_custom_object_status(
-                GROUP,
-                VERSION,
-                self.env.namespace,
-                PLURAL,
-                name,
-                _request_timeout=API_REQUEST_TIMEOUT,
-            )
+            try:
+                resource = self.co.get_namespaced_custom_object_status(
+                    GROUP,
+                    VERSION,
+                    self.env.namespace,
+                    PLURAL,
+                    name,
+                    _request_timeout=API_REQUEST_TIMEOUT,
+                )
+            except ApiException as error:
+                if error.status != 404:
+                    raise
+                if not self._parent_deletion_observed:
+                    self._check_parent_intent(deletion_only=True)
+                if not self._parent_deletion_observed:
+                    raise
+                logger.warning(
+                    "KrknScenarioRun %s disappeared during parent deletion; "
+                    "workload stop was not confirmed",
+                    name,
+                )
+                raise CancellationRequested() from None
             self._observe_child(resource, name)
             phase = resource.get("status", {}).get("phase")
             if phase in TERMINAL_PHASES:

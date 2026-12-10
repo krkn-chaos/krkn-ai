@@ -41,29 +41,19 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  preflight:
-    name: Validate release request
+  validate-tag:
+    name: Validate release tag
     runs-on: ubuntu-latest
     timeout-minutes: 10
     if: ${{ github.ref == 'refs/heads/main' }}
-    permissions:
-      contents: write # Required to see draft releases.
+    permissions: {}
     outputs:
-      image_tag: ${{ steps.release.outputs.image_tag }}
-      github_tag: ${{ steps.release.outputs.github_tag }}
-      run_attempt: ${{ steps.release.outputs.run_attempt }}
+      image_tag: ${{ steps.tag.outputs.image_tag }}
     steps:
-      - name: Check out release commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
-      - name: Validate tag and release target
-        id: release
+      - name: Validate and normalize image tag
+        id: tag
         env:
-          GH_TOKEN: ${{ github.token }}
           RELEASE_TAG: ${{ inputs.tag }}
-          IMAGE: ${{ inputs.image }}
-          CREATE_RELEASE: ${{ inputs.create_github_release }}
-          OVERWRITE_VERSION: ${{ inputs.overwrite_version }}
         run: |
           set -euo pipefail
           export LC_ALL=C
@@ -71,7 +61,10 @@ jobs:
             echo "::error::Invalid image tag: use 1-128 ASCII letters, digits, underscores, periods or hyphens."
             exit 1
           fi
-          python3 -m pip install --quiet --target "$RUNNER_TEMP/release-tag-validation" packaging
+          python3 -m pip install --quiet --only-binary=:all: --no-deps --require-hashes \
+            --target "$RUNNER_TEMP/release-tag-validation" -r /dev/stdin <<'REQUIREMENTS'
+          packaging==26.0 --hash=sha256:b36f1fef9334a5588b4166f8bcd26a14e521f2b55e6b9de3aaa80d3ff7a37529
+          REQUIREMENTS
           PYTHONPATH="$RUNNER_TEMP/release-tag-validation" python3 - <<'PY'
           import os
           from packaging.version import InvalidVersion, Version
@@ -82,13 +75,38 @@ jobs:
               raise SystemExit("::error::Image tag must also be a valid Python version (e.g. 1.2.3 or 1.2.3rc1).")
           PY
 
-          image_tag="${RELEASE_TAG#[vV]}"
-          github_tag="v$image_tag"
+          printf 'image_tag=%s\n' "${RELEASE_TAG#[vV]}" >> "$GITHUB_OUTPUT"
+
+  preflight:
+    name: Validate release request
+    needs: validate-tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write # Draft visibility requires push access.
+    outputs:
+      image_tag: ${{ needs.validate-tag.outputs.image_tag }}
+      github_tag: ${{ steps.release.outputs.github_tag }}
+      run_attempt: ${{ steps.release.outputs.run_attempt }}
+    steps:
+      - name: Check release target and draft status
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          IMAGE_TAG: ${{ needs.validate-tag.outputs.image_tag }}
+          IMAGE: ${{ inputs.image }}
+          CREATE_RELEASE: ${{ inputs.create_github_release }}
+          OVERWRITE_VERSION: ${{ inputs.overwrite_version }}
+          GIT_TERMINAL_PROMPT: '0'
+        run: |
+          set -euo pipefail
+          remote="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git"
+          github_tag="v$IMAGE_TAG"
           releases=$(gh api --paginate --slurp "repos/$GITHUB_REPOSITORY/releases?per_page=100" |
-            jq -ce --arg bare "$image_tag" --arg prefixed "$github_tag" '
+            jq -ce --arg bare "$IMAGE_TAG" --arg prefixed "$github_tag" '
               [.[][] | select(.tag_name == $bare or .tag_name == $prefixed)]')
           if [[ "$CREATE_RELEASE" == true ]] && jq -e 'length > 1' <<< "$releases" >/dev/null; then
-            echo "::error::Both $image_tag and $github_tag have GitHub releases."
+            echo "::error::Both $IMAGE_TAG and $github_tag have GitHub releases."
             exit 1
           fi
           github_tag=$(jq -r --arg default "$github_tag" '.[0].tag_name // $default' <<< "$releases")
@@ -99,9 +117,9 @@ jobs:
           fi
 
           if [[ "$CREATE_RELEASE" == true || "$OVERWRITE_VERSION" != true ]]; then
-            for tag in "$image_tag" "v$image_tag"; do
+            for tag in "$IMAGE_TAG" "v$IMAGE_TAG"; do
               ref="refs/tags/$tag"
-              refs=$(git ls-remote origin "$ref" "$ref^{}")
+              refs=$(git ls-remote "$remote" "$ref" "$ref^{}")
               tag_sha=$(awk -v ref="$ref" '
                 $2 == ref { tag = $1 }
                 $2 == ref "^{}" { peeled = $1 }
@@ -120,8 +138,8 @@ jobs:
             done
           fi
 
-          printf 'image_tag=%s\ngithub_tag=%s\nrun_attempt=%s\n' \
-            "$image_tag" "$github_tag" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+          printf 'github_tag=%s\nrun_attempt=%s\n' \
+            "$github_tag" "$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
 
   build:
     name: Release ${{ matrix.image }}
@@ -326,18 +344,12 @@ jobs:
     permissions:
       contents: write
     steps:
-      - name: Check out release commit
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
-
       - name: Download image audit reports
         uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           pattern: image-audit-*
           path: ${{ runner.temp }}/image-audits
           merge-multiple: false
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
       - name: Create release or attach reports to existing release
         env:
@@ -346,6 +358,7 @@ jobs:
           RELEASE_TAG: ${{ needs.preflight.outputs.github_tag }}
           IMAGE_TAG: ${{ needs.preflight.outputs.image_tag }}
           IMAGE: ${{ inputs.image }}
+          GIT_TERMINAL_PROMPT: '0'
         run: |
           set -euo pipefail
           reports="$RUNNER_TEMP/image-audits"
@@ -390,7 +403,7 @@ jobs:
           done
 
           tag_ref="refs/tags/$RELEASE_TAG"
-          tag_refs=$(git ls-remote origin "$tag_ref" "$tag_ref^{}")
+          tag_refs=$(git ls-remote "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" "$tag_ref" "$tag_ref^{}")
           tag_sha=$(awk -v ref="$tag_ref" '
             $2 == ref { tag = $1 }
             $2 == ref "^{}" { peeled = $1 }

@@ -246,7 +246,7 @@ def _build_merged_config(
             raise ValueError("no cluster_components section")
         existing = ClusterComponents.model_validate(raw["cluster_components"])
         FitnessFunction.model_validate(raw.get("fitness_function"))
-    except (yaml.YAMLError, ValueError, ValidationError) as e:
+    except (OSError, yaml.YAMLError, ValueError, ValidationError) as e:
         logger.warning(
             "Could not read existing config %s (%s); leaving file unchanged.",
             output,

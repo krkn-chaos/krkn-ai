@@ -670,6 +670,37 @@ class TestSaveDiscovery:
             assert mock_logger.warning.called
         assert open(path).read() == original
 
+    def test_merge_leaves_directory_output_unchanged(self, tmp_path):
+        """An output path that is a directory warns on merge instead of crashing."""
+        path = tmp_path / "results"
+        path.mkdir()
+        discovered = ClusterComponents(namespaces=[Namespace(name="shop")])
+
+        with patch("krkn_ai.utils.fs.logger") as mock_logger:
+            save_discovery(str(path), "merge", discovered, KUBECONFIG)
+            assert mock_logger.warning.called
+        assert path.is_dir()
+        assert list(path.iterdir()) == []
+
+    def test_merge_leaves_unreadable_file_unchanged(self, tmp_path):
+        """An existing file that cannot be read warns on merge instead of crashing."""
+        path = str(tmp_path / "krkn-ai.yaml")
+        _write_existing(path, ClusterComponents(namespaces=[Namespace(name="shop")]))
+        original = open(path).read()
+        discovered = ClusterComponents(namespaces=[Namespace(name="pay")])
+
+        with (
+            patch(
+                "krkn_ai.utils.fs.open",
+                create=True,
+                side_effect=PermissionError("denied"),
+            ),
+            patch("krkn_ai.utils.fs.logger") as mock_logger,
+        ):
+            save_discovery(path, "merge", discovered, KUBECONFIG)
+            assert mock_logger.warning.called
+        assert open(path).read() == original
+
     def test_skip_and_overwrite_emit_warnings(self, tmp_path):
         """Skip and overwrite both warn the user about the existing file."""
         path = str(tmp_path / "krkn-ai.yaml")

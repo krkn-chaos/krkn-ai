@@ -144,7 +144,9 @@ jobs:
   build:
     name: Release ${{ matrix.image }}
     needs: preflight
-    environment: production
+    environment:
+      name: production
+      deployment: false
     runs-on: ubuntu-latest
     timeout-minutes: 60
     strategy:

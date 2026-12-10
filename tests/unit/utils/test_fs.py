@@ -1,5 +1,7 @@
 """Tests for utils/fs.py"""
 
+import os
+import stat
 from pathlib import Path
 from unittest.mock import patch
 
@@ -772,3 +774,78 @@ class TestSaveDiscovery:
         data = yaml.safe_load(open(path))
         names = [n["name"] for n in data["cluster_components"]["namespaces"]]
         assert "shop" in names
+
+    @pytest.mark.parametrize("strategy", ["skip", "overwrite", "merge"])
+    def test_fresh_write_creates_missing_parent_dirs(self, tmp_path, strategy):
+        """Fresh write creates missing parent directories for nested output paths."""
+        path = str(tmp_path / "results" / "nested" / "krkn-ai.yaml")
+        components = ClusterComponents(namespaces=[Namespace(name="shop")])
+        save_discovery(path, strategy, components, KUBECONFIG)
+        data = yaml.safe_load(open(path))
+        names = [n["name"] for n in data["cluster_components"]["namespaces"]]
+        assert "shop" in names
+
+    def test_merge_into_nested_path_works(self, tmp_path):
+        """Merge works for a nested output path without pre-creating directories."""
+        path = str(tmp_path / "results" / "nested" / "krkn-ai.yaml")
+        save_discovery(
+            path,
+            "skip",
+            ClusterComponents(namespaces=[Namespace(name="shop")]),
+            KUBECONFIG,
+        )
+        discovered = ClusterComponents(namespaces=[Namespace(name="pay")])
+        save_discovery(path, "merge", discovered, KUBECONFIG)
+        data = yaml.safe_load(open(path))
+        names = [n["name"] for n in data["cluster_components"]["namespaces"]]
+        assert "shop" in names and "pay" in names
+
+    def test_bare_filename_in_current_directory(self, tmp_path, monkeypatch):
+        """Bare filename with empty dirname works for both fresh write and merge."""
+        monkeypatch.chdir(tmp_path)
+        initial = ClusterComponents(namespaces=[Namespace(name="shop")])
+        save_discovery("krkn-ai.yaml", "skip", initial, KUBECONFIG)
+        assert (tmp_path / "krkn-ai.yaml").exists()
+
+        discovered = ClusterComponents(namespaces=[Namespace(name="pay")])
+        save_discovery("krkn-ai.yaml", "merge", discovered, KUBECONFIG)
+        data = yaml.safe_load((tmp_path / "krkn-ai.yaml").read_text(encoding="utf-8"))
+        names = [n["name"] for n in data["cluster_components"]["namespaces"]]
+        assert "shop" in names and "pay" in names
+
+    def test_parent_path_is_regular_file_raises_clear_error(self, tmp_path):
+        """Non-directory parent path component raises ValueError naming the directory."""
+        blocker = tmp_path / "not_a_dir"
+        blocker.write_text("file", encoding="utf-8")
+        path = str(blocker / "krkn-ai.yaml")
+        components = ClusterComponents(namespaces=[Namespace(name="shop")])
+
+        with pytest.raises(ValueError, match=str(blocker)):
+            save_discovery(path, "skip", components, KUBECONFIG)
+
+    def test_fresh_write_matches_open_permissions(self, tmp_path):
+        """Fresh write uses standard umask permissions rather than mkstemp 0600."""
+        plain = tmp_path / "plain.yaml"
+        plain.write_text("", encoding="utf-8")
+        expected_mode = stat.S_IMODE(os.stat(plain).st_mode)
+
+        output = tmp_path / "krkn-ai.yaml"
+        components = ClusterComponents(namespaces=[Namespace(name="shop")])
+        save_discovery(str(output), "skip", components, KUBECONFIG)
+        assert stat.S_IMODE(os.stat(output).st_mode) == expected_mode
+
+    def test_overwrite_preserves_symlink_and_mode(self, tmp_path):
+        """Writing through a symlink updates the target without replacing the link."""
+        target = tmp_path / "real.yaml"
+        target.write_text("original: true\n", encoding="utf-8")
+        os.chmod(target, 0o640)
+        link = tmp_path / "krkn-ai.yaml"
+        link.symlink_to(target)
+
+        components = ClusterComponents(namespaces=[Namespace(name="shop")])
+        save_discovery(str(link), "overwrite", components, KUBECONFIG)
+
+        assert link.is_symlink()
+        assert stat.S_IMODE(os.stat(target).st_mode) == 0o640
+        data = yaml.safe_load(target.read_text(encoding="utf-8"))
+        assert [n["name"] for n in data["cluster_components"]["namespaces"]] == ["shop"]

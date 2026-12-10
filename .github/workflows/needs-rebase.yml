@@ -1,17 +1,106 @@
 name: Needs Rebase
 
 on:
-  pull_request_target:
-    branches: [main]
-    types: [opened, synchronize, reopened, edited]
   push:
     branches: [main]
+  # Conflicting PRs do not trigger pull_request workflows.
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
 
 permissions:
-  pull-requests: write
+  pull-requests: read
   issues: write
-  contents: read
+
+concurrency:
+  group: needs-rebase
+  cancel-in-progress: false
 
 jobs:
   rebase:
-    uses: krkn-chaos/actions/.github/workflows/needs-rebase.yml@d17d7433f988dc95a7ae2b15b3505b1f256dc1f6 # main
+    if: ${{ github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Reconcile merge conflict labels and comments
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const label = 'needs-rebase';
+            const marker = '<!-- needs-rebase-bot -->';
+            const base = 'main';
+            const repo = context.repo;
+            let labelReady;
+
+            function ensureLabel() {
+              labelReady ??= github.rest.issues.getLabel({ ...repo, name: label }).catch(error => {
+                if (error.status !== 404) throw error;
+                return github.rest.issues.createLabel({
+                  ...repo,
+                  name: label,
+                  color: 'e11d48',
+                  description: 'PR has merge conflicts and needs to be rebased',
+                });
+              });
+              return labelReady;
+            }
+
+            async function checkPullRequest(number) {
+              const issue = { ...repo, issue_number: number };
+              let pr;
+              for (const delay of [0, 5000, 10000]) {
+                if (delay) await new Promise(resolve => setTimeout(resolve, delay));
+                ({ data: pr } = await github.rest.pulls.get({ ...repo, pull_number: number }));
+                if (pr.state !== 'open' || pr.base.ref !== base) return;
+                if (pr.mergeable !== null) break;
+              }
+              if (pr.mergeable === null) {
+                core.info(`PR #${number}: mergeability is pending; will check again on the next scan.`);
+                return;
+              }
+
+              const labeled = pr.labels.some(item => item.name === label);
+              const comments = await github.paginate(github.rest.issues.listComments, issue);
+              const comment = comments.find(item =>
+                item.user?.login === 'github-actions[bot]' && item.body?.startsWith(marker)
+              );
+              if (!pr.mergeable) {
+                if (!labeled) {
+                  await ensureLabel();
+                  await github.rest.issues.addLabels({ ...issue, labels: [label] });
+                }
+                if (!comment) {
+                  await github.rest.issues.createComment({
+                    ...issue,
+                    body: [
+                      marker,
+                      `Hi @${pr.user.login}! This PR has merge conflicts with \`main\`.`,
+                      '',
+                      '```bash',
+                      'git fetch upstream',
+                      'git rebase upstream/main',
+                      '# After resolving and staging any conflicts:',
+                      'git rebase --continue',
+                      'git push --force-with-lease',
+                      '```',
+                      '',
+                      'See the [rebase guide](https://krkn-chaos.dev/docs/contribution-guidelines/git-pointers/#rebase-with-upstream).',
+                      '',
+                      `The \`${label}\` label and this comment will be removed when the conflicts are resolved.`,
+                    ].join('\n'),
+                  });
+                }
+              } else {
+                if (labeled) await github.rest.issues.removeLabel({ ...issue, name: label });
+                if (comment) await github.rest.issues.deleteComment({ ...repo, comment_id: comment.id });
+              }
+            }
+
+            const prs = await github.paginate(github.rest.pulls.list, { ...repo, state: 'open', base });
+            core.info(`Checking ${prs.length} open pull requests targeting ${base}.`);
+            const batchSize = 5;
+            for (let start = 0; start < prs.length; start += batchSize) {
+              await Promise.all(prs.slice(start, start + batchSize).map(({ number }) =>
+                checkPullRequest(number).catch(error => core.setFailed(`PR #${number}: ${error.message}`))
+              ));
+            }

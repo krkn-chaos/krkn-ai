@@ -235,10 +235,13 @@ class ClusterManager:
             skip_pod_name_patterns, default_match_all=False
         )
 
+        # Only running pods are discovered. A pod that isn't running (Pending,
+        # Succeeded, Failed) is left out, as the maintainers asked in #562.
         pods = self.core_api.list_namespaced_pod(
             namespace=namespace.name, field_selector="status.phase=Running"
         ).items
-        self._pod_snapshot[namespace.name] = pods
+        # Health check discovery looks at the same pods.
+        self._pod_snapshot[namespace.name] = list(pods)
         pod_list = []
 
         for pod in pods:
@@ -257,6 +260,7 @@ class ClusterManager:
             pod_component = Pod(
                 name=pod.metadata.name,
                 owner=owner,
+                status=self._pod_is_running(pod),
             )
             # Filter label keys by patterns
             labels = {}
@@ -265,7 +269,9 @@ class ClusterManager:
                     if label_matcher.matches(label_key):
                         labels[label_key] = label_value
             pod_component.labels = labels
-            pod_component.containers = self.list_containers(pod.spec)
+            pod_component.containers = self.list_containers(
+                pod.spec, pod.status.container_statuses if pod.status else None
+            )
             pod_list.append(pod_component)
 
         logger.debug("Filtered %d pods in namespace %s", len(pod_list), namespace.name)
@@ -474,12 +480,35 @@ class ClusterManager:
             )
             return []
 
-    def list_containers(self, pod_spec: V1PodSpec) -> List[Container]:
+    @staticmethod
+    def _pod_is_running(pod) -> bool:
+        """Pod ``status``: true while the pod phase is Running."""
+        return getattr(getattr(pod, "status", None), "phase", None) == "Running"
+
+    def list_containers(
+        self, pod_spec: V1PodSpec, container_statuses: Optional[list] = None
+    ) -> List[Container]:
+        """
+        List the containers of a pod spec.
+
+        Container ``status`` is true when the container is in the ``running``
+        state in the pod's ``container_statuses``. Without them
+        (``container_statuses`` is None), the state is unknown and every
+        container is assumed to be running.
+        """
+        running = None
+        if container_statuses is not None:
+            running = {
+                cs.name
+                for cs in container_statuses
+                if cs.state is not None and cs.state.running is not None
+            }
         containers = []
         for container in pod_spec.containers:
             containers.append(
                 Container(
                     name=container.name,
+                    status=running is None or container.name in running,
                 )
             )
         return containers
@@ -584,19 +613,22 @@ class ClusterManager:
             logger.warning("Failed to fetch cluster node metrics: %s", e)
 
         def process_node(node):
-            # Check whether node is unschedulable
-            if node.spec.unschedulable:
-                logger.debug("Node %s is unschedulable, skipping", node.metadata.name)
-                return None
-            # Check whether node is not Ready
+            # Node status: true when the node is Ready and not cordoned. A node
+            # that isn't is kept with status False, so it can be used again once
+            # it has recovered.
             is_ready = False
-            for condition in node.status.conditions:
+            for condition in node.status.conditions or []:
                 if condition.type == "Ready" and condition.status == "True":
                     is_ready = True
                     break
-            if not is_ready:
-                logger.debug("Node %s is not Ready, skipping", node.metadata.name)
-                return None
+            is_cordoned = bool(node.spec.unschedulable)
+            node_status = is_ready and not is_cordoned
+            if not node_status:
+                logger.debug(
+                    "Node %s is %s, keeping it with status false",
+                    node.metadata.name,
+                    "cordoned" if is_cordoned else "not Ready",
+                )
 
             labels = {}
             if node.metadata.labels is not None:
@@ -613,7 +645,18 @@ class ClusterManager:
                         taint_str = f"{taint.key}:{taint.effect}"
                     taints.append(taint_str)
 
-            node_component = Node(name=node.metadata.name, labels=labels, taints=taints)
+            node_component = Node(
+                name=node.metadata.name,
+                labels=labels,
+                taints=taints,
+                status=node_status,
+            )
+
+            if not node_status:
+                # No metrics or interfaces are read from a node that is down
+                node_component.free_cpu = -1  # -1 means not available
+                node_component.free_mem = -1
+                return node_component
 
             try:
                 alloc_cpu = self.parse_cpu(node.status.allocatable["cpu"])
@@ -644,7 +687,10 @@ class ClusterManager:
                 if result is not None:
                     node_list.append(result)
 
-        if node_list:
+        # Interfaces are read by running a command on the node, which a node
+        # that is down can't do.
+        nodes_up = [node for node in node_list if node.status]
+        if nodes_up:
             deadline = time.monotonic() + _NODE_INTERFACE_DISCOVERY_TIMEOUT
 
             def probe_interfaces(node):
@@ -663,7 +709,7 @@ class ClusterManager:
                 max_workers=_NODE_INTERFACE_WORKERS
             ) as executor:
                 future_to_node = {
-                    executor.submit(probe_interfaces, node): node for node in node_list
+                    executor.submit(probe_interfaces, node): node for node in nodes_up
                 }
                 for future in concurrent.futures.as_completed(future_to_node):
                     node = future_to_node[future]

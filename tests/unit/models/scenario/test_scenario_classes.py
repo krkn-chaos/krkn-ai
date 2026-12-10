@@ -355,6 +355,40 @@ class TestContainerScenario:
             ("ns", "pod=b", "c")
         }
 
+    def test_container_scenario_avoids_selectors_of_containers_that_are_not_running(
+        self,
+    ):
+        """krkn picks among every pod matching the label, so a container that is
+        not running on one pod can't be targeted through a label that pod shares
+        with a running one. Pods that are not running are left out the same way."""
+        stopped = Pod(
+            name="a",
+            labels={"app": "web"},
+            containers=[Container(name="c"), Container(name="proxy", status=False)],
+        )
+        pending = Pod(
+            name="p",
+            labels={"app": "web"},
+            containers=[Container(name="c", status=False)],
+            status=False,
+        )
+        running = Pod(
+            name="b",
+            labels={"app": "web", "pod": "b"},
+            containers=[Container(name="c"), Container(name="proxy")],
+        )
+        active = ClusterComponents(
+            namespaces=[Namespace(name="ns", pods=[stopped, pending, running])]
+        ).get_active_components()
+
+        # app=web would reach the stopped proxy and the pending pod's container;
+        # only the labels unique to the running pod are safe
+        assert self._container_targets(active) == {
+            ("ns", "pod=b", "c"),
+            ("ns", "pod=b", "proxy"),
+        }
+        assert ga_sizing.TARGET_SPACE_COUNTERS["container_scenarios"](active) == 1
+
     def test_container_scenario_avoids_selectors_of_a_disabled_pod(self):
         """The containers of a disabled pod are protected too, even when the
         containers themselves are not marked disabled."""
@@ -567,6 +601,25 @@ class TestTimeScenario:
         assert scenario.object_type.value == "node"
         assert scenario.label_selector.value == "os=linux"
         assert scenario.namespace.value == ""
+
+    def test_time_scenario_avoids_labels_shared_with_a_node_that_is_down(self):
+        """krkn matches the label against every node, so with a node that is down
+        only the hostname of a node that is up is safe to target"""
+        common = {"os": "linux"}
+        nodes = [
+            Node(name="up", labels={**common, "kubernetes.io/hostname": "up"}),
+            Node(
+                name="down",
+                labels={**common, "kubernetes.io/hostname": "down"},
+                status=False,
+            ),
+        ]
+        cluster = ClusterComponents(nodes=nodes).get_active_components()
+
+        for _ in range(20):
+            scenario = TimeScenario(cluster_components=cluster)
+            assert scenario.object_type.value == "node"
+            assert scenario.label_selector.value == "kubernetes.io/hostname=up"
 
     def test_time_scenario_raises_error_when_no_pods_or_node_labels(self):
         """Test that TimeScenario raises a clear error when there is nothing to target"""

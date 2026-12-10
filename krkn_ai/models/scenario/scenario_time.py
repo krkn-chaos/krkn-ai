@@ -1,3 +1,4 @@
+from krkn_ai.cluster.node_selector import node_label_choices
 from krkn_ai.models.custom_errors import ScenarioParameterInitError
 from krkn_ai.utils.rng import rng
 from krkn_ai.models.scenario.base import Scenario
@@ -58,10 +59,9 @@ class TimeScenario(Scenario):
                 for label, value in p.labels.items():
                     all_pod_labels.add(f"{label}={value}")
 
-        all_node_labels = set()
-        for n in self._cluster_components.nodes:
-            for label, value in n.labels.items():
-                all_node_labels.add(f"{label}={value}")
+        # Only hostname selectors when a node is left out of the run, since krkn
+        # matches the selector against every node in the cluster.
+        all_node_labels = node_label_choices(self._cluster_components)
 
         if len(all_pod_labels) == 0 and len(all_node_labels) == 0:
             raise ScenarioParameterInitError(

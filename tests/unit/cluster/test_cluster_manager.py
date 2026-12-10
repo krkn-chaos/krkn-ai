@@ -67,6 +67,8 @@ class TestClusterManager:
         mock_container.name = "test-container"
         mock_pod.spec = Mock()
         mock_pod.spec.containers = [mock_container]
+        mock_pod.status.phase = "Running"
+        mock_pod.status.container_statuses = []
         cluster_manager.core_api.list_namespaced_pod.return_value.items = [mock_pod]
 
         # Mock service listing
@@ -315,6 +317,8 @@ class TestClusterManager:
         mock_container1.name = "container1"
         mock_pod1.spec = Mock()
         mock_pod1.spec.containers = [mock_container1]
+        mock_pod1.status.phase = "Running"
+        mock_pod1.status.container_statuses = []
 
         mock_pod2 = Mock()
         mock_pod2.metadata.name = "skip-me"
@@ -324,6 +328,8 @@ class TestClusterManager:
         mock_container2.name = "container2"
         mock_pod2.spec = Mock()
         mock_pod2.spec.containers = [mock_container2]
+        mock_pod2.status.phase = "Running"
+        mock_pod2.status.container_statuses = []
 
         cluster_manager.core_api.list_namespaced_pod.return_value.items = [
             mock_pod1,
@@ -339,6 +345,105 @@ class TestClusterManager:
         assert len(pods) == 1
         assert pods[0].name == "app-pod"
         assert pods[0].labels == {"app": "myapp"}
+
+    @staticmethod
+    def _pod_with_phase(name, phase, container_statuses=None):
+        pod = Mock()
+        pod.metadata.name = name
+        pod.metadata.labels = {}
+        pod.metadata.owner_references = None
+        container = Mock()
+        container.name = "main"
+        pod.spec.containers = [container]
+        pod.status.phase = phase
+        pod.status.container_statuses = container_statuses or []
+        return pod
+
+    def test_list_pods_lists_only_running_pods(self, cluster_manager):
+        """Only running pods are discovered, so the API is asked for just those
+        and a pod in another phase is not kept even if one comes back."""
+        cluster_manager.core_api.list_namespaced_pod.return_value.items = [
+            self._pod_with_phase("running", "Running"),
+        ]
+
+        pods = cluster_manager.list_pods(Namespace(name="ns"))
+
+        assert [(p.name, p.status) for p in pods] == [("running", True)]
+        selector = cluster_manager.core_api.list_namespaced_pod.call_args.kwargs[
+            "field_selector"
+        ]
+        assert selector == "status.phase=Running"
+
+    def test_list_pods_snapshot_for_health_check_discovery_is_the_running_pods(
+        self, cluster_manager
+    ):
+        cluster_manager.core_api.list_namespaced_pod.return_value.items = [
+            self._pod_with_phase("running", "Running"),
+        ]
+
+        cluster_manager.list_pods(Namespace(name="ns"))
+
+        snapshot = cluster_manager._pod_snapshot["ns"]
+        assert [pod.metadata.name for pod in snapshot] == ["running"]
+
+    def test_list_pods_keeps_containers_when_container_statuses_are_missing(
+        self, cluster_manager
+    ):
+        """A Running pod without a container status list has an unknown container
+        state, so its containers are kept rather than marked as not running."""
+        pod = self._pod_with_phase("running", "Running")
+        pod.status.container_statuses = None
+        cluster_manager.core_api.list_namespaced_pod.return_value.items = [pod]
+
+        pods = cluster_manager.list_pods(Namespace(name="ns"))
+
+        assert [(c.name, c.status) for c in pods[0].containers] == [("main", True)]
+
+    def test_list_containers_sets_status_from_container_state(self, cluster_manager):
+        def container(name):
+            c = Mock()
+            c.name = name
+            return c
+
+        def state(name, **kwargs):
+            cs = Mock()
+            cs.name = name
+            cs.state.running = kwargs.get("running")
+            cs.state.waiting = kwargs.get("waiting")
+            cs.state.terminated = kwargs.get("terminated")
+            return cs
+
+        spec = Mock()
+        spec.containers = [
+            container("running"),
+            container("waiting"),
+            container("terminated"),
+            container("no-status-yet"),
+        ]
+
+        containers = cluster_manager.list_containers(
+            spec,
+            [
+                state("running", running=Mock()),
+                state("waiting", waiting=Mock()),
+                state("terminated", terminated=Mock()),
+            ],
+        )
+
+        assert {c.name: c.status for c in containers} == {
+            "running": True,
+            "waiting": False,
+            "terminated": False,
+            "no-status-yet": False,
+        }
+
+    def test_list_containers_without_statuses_assumes_running(self, cluster_manager):
+        c = Mock()
+        c.name = "main"
+        spec = Mock()
+        spec.containers = [c]
+
+        assert cluster_manager.list_containers(spec)[0].status is True
 
     def test_list_services_handles_ports_correctly(self, cluster_manager):
         """Test list_services processes service ports and handles None port values"""
@@ -483,6 +588,69 @@ class TestClusterManager:
         assert nodes[0].free_cpu == -1  # Error indicator
         assert nodes[0].free_mem == -1  # Error indicator
         assert nodes[0].interfaces == []  # Empty on failure
+
+    @staticmethod
+    def _node(name, ready="True", cordoned=False):
+        node = Mock()
+        node.metadata.name = name
+        node.metadata.labels = {"kubernetes.io/hostname": name}
+        node.spec.taints = None
+        node.spec.unschedulable = cordoned
+        condition = Mock()
+        condition.type = "Ready"
+        condition.status = ready
+        node.status.conditions = [condition]
+        node.status.allocatable = {"cpu": "2", "memory": "4Gi"}
+        return node
+
+    @pytest.mark.parametrize(
+        "ready, cordoned, expected",
+        [
+            ("True", False, True),
+            ("False", False, False),
+            ("Unknown", False, False),
+            ("True", True, False),
+        ],
+        ids=["ready", "not-ready", "unknown", "cordoned"],
+    )
+    def test_list_nodes_sets_status_from_readiness_and_cordon(
+        self, cluster_manager, ready, cordoned, expected
+    ):
+        """A node that is down is kept, with status false, so it can be used again
+        once it has recovered"""
+        cluster_manager.core_api.list_node.return_value.items = [
+            self._node("node-1", ready=ready, cordoned=cordoned)
+        ]
+        cluster_manager.custom_obj_api.list_cluster_custom_object.return_value = {
+            "items": []
+        }
+
+        with patch.object(
+            cluster_manager, "list_node_interfaces", return_value=["eth0"]
+        ):
+            nodes = cluster_manager.list_nodes()
+
+        assert [(n.name, n.status) for n in nodes] == [("node-1", expected)]
+
+    def test_list_nodes_does_not_probe_interfaces_of_nodes_that_are_down(
+        self, cluster_manager
+    ):
+        cluster_manager.core_api.list_node.return_value.items = [
+            self._node("up"),
+            self._node("down", ready="False"),
+        ]
+        cluster_manager.custom_obj_api.list_cluster_custom_object.return_value = {
+            "items": []
+        }
+
+        with patch.object(
+            cluster_manager, "list_node_interfaces", return_value=["eth0"]
+        ) as probe:
+            nodes = {n.name: n for n in cluster_manager.list_nodes()}
+
+        assert [call.args[0] for call in probe.call_args_list] == ["up"]
+        assert nodes["up"].interfaces == ["eth0"]
+        assert nodes["down"].interfaces == []
 
     def test_list_node_interfaces_filters_network_interfaces(self, cluster_manager):
         """list_node_interfaces keeps physical/bridge NICs and drops virtual ones (#294)."""
@@ -913,10 +1081,12 @@ def _container_port(name, container_port):
     return cp
 
 
-def _pod(labels, containers):
+def _pod(labels, containers, phase="Running"):
     pod = Mock()
     pod.metadata.labels = labels
     pod.spec.containers = containers
+    pod.status.phase = phase
+    pod.status.container_statuses = []
     return pod
 
 

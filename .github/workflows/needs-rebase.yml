@@ -9,7 +9,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  pull-requests: read
+  pull-requests: write
   issues: write
 
 concurrency:
@@ -101,6 +101,10 @@ jobs:
             const batchSize = 5;
             for (let start = 0; start < prs.length; start += batchSize) {
               await Promise.all(prs.slice(start, start + batchSize).map(({ number }) =>
-                checkPullRequest(number).catch(error => core.setFailed(`PR #${number}: ${error.message}`))
+                checkPullRequest(number).catch(error => {
+                  const request = error.request;
+                  const operation = request ? `${request.method} ${request.url}: ` : '';
+                  core.setFailed(`PR #${number}: ${operation}${error.message}`);
+                })
               ));
             }

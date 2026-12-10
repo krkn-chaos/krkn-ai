@@ -358,7 +358,7 @@ class GeneticAlgorithm(BaseEngine):
     def _save_learned_weights(self):
         """Learn per-query weights from this run's scenarios for future runs to seed."""
         items = self.config.fitness_function.items
-        if not items:
+        if self.config.fitness_function.query is not None or not items:
             return
         weights = learn_weights(self.seen_population.values(), items)
         if not weights:

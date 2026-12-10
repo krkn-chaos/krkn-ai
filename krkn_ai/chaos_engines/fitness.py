@@ -146,10 +146,12 @@ class FitnessCalculator:
                 raise
             except Exception as error:
                 logger.error(f"Fitness function calculation failed: {error}")
-                logger.info(
-                    f"Retrying fitness function calculation... (retry {retry + 1} of {retries})"
-                )
-                time.sleep(retry_delay)
+                # Nothing follows the last attempt, so do not wait after it.
+                if retry < retries - 1:
+                    logger.info(
+                        f"Retrying fitness function calculation... (retry {retry + 1} of {retries - 1})"
+                    )
+                    time.sleep(retry_delay)
         raise FitnessFunctionCalculationError(
             f"Fitness function calculation failed after {retries} retries"
         )

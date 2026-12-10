@@ -445,6 +445,8 @@ class TestCalculateFitnessValueRetries:
 
         assert "failed after 3 retries" in str(exc_info.value)
         assert mock_prom_client.process_prom_query_in_range.call_count == 3
+        # Two waits between three attempts, and none after the last one.
+        assert [call.args for call in mock_sleep.call_args_list] == [(10,), (10,)]
 
 
 class TestFitnessWeightAllocation:

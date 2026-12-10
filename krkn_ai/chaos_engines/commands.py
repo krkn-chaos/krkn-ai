@@ -5,27 +5,41 @@ from krkn_ai.models.app import KrknRunnerType
 from krkn_ai.models.config import ConfigFile
 from krkn_ai.models.scenario.base import Scenario
 
-PODMAN_TEMPLATE = 'podman run -e PUBLISH_KRAKEN_STATUS="False" -e TELEMETRY_PROMETHEUS_BACKUP="False" -e WAIT_DURATION={wait_duration} {env_list}'
+PODMAN_TEMPLATE = 'podman run -e PUBLISH_KRAKEN_STATUS="False" -e TELEMETRY_PROMETHEUS_BACKUP="False" -e WAIT_DURATION={wait_duration} {scenario_args}'
 
 PODMAN_ES_TEMPLATE = ' -e ENABLE_ES="True" -e ES_SERVER={server} -e ES_PORT={port} -e ES_USERNAME={username} -e ES_PASSWORD={password} -e ES_VERIFY_CERTS={verify_certs}'
 
-KRKNCTL_TEMPLATE = "krknctl run {name} --telemetry-prometheus-backup False --wait-duration {wait_duration} --kubeconfig {kubeconfig} {env_list}"
+KRKNCTL_TEMPLATE = "krknctl run {name} --telemetry-prometheus-backup False --wait-duration {wait_duration} --kubeconfig {kubeconfig} {scenario_args}"
 
 KRKNCTL_ES_TEMPLATE = " --enable-es True --es-server {server} --es-port {port} --es-username {username} --es-password {password} --es-verify-certs {verify_certs}"
+
+
+def _format_scenario_parameters(scenario: Scenario, runner_type: KrknRunnerType) -> str:
+    """Serialize scenario arguments for run_shell()'s shlex.split()."""
+    is_hub = runner_type == KrknRunnerType.HUB_RUNNER
+    args: list[str] = []
+    for parameter in scenario.parameters:
+        param_name = parameter.get_name(return_krknhub_name=is_hub)
+        param_value = str(parameter.get_value(return_krknhub_name=is_hub))
+        if is_hub:
+            args.extend(("-e", f"{param_name}={param_value}"))
+        elif runner_type == KrknRunnerType.CLI_RUNNER:
+            args.extend((f"--{param_name}", param_value))
+    return shlex.join(args)
 
 
 def build_scenario_commands(
     scenario: Scenario, config: ConfigFile, runner_type: KrknRunnerType
 ) -> tuple[str, str]:
     """Return the execution command and its Elasticsearch-free report variant."""
-    if runner_type == KrknRunnerType.HUB_RUNNER:
-        env_list = ""
-        for parameter in scenario.parameters:
-            env_list += f' -e {parameter.get_name(return_krknhub_name=True)}="{parameter.get_value(return_krknhub_name=True)}" '
+    if runner_type not in (KrknRunnerType.HUB_RUNNER, KrknRunnerType.CLI_RUNNER):
+        raise Exception("Unsupported runner type")
 
+    scenario_args = _format_scenario_parameters(scenario, runner_type)
+    if runner_type == KrknRunnerType.HUB_RUNNER:
         command = PODMAN_TEMPLATE.format(
             wait_duration=scenario.scenario_wait_duration(config.wait_duration),
-            env_list=env_list,
+            scenario_args=scenario_args,
         )
         # Resolve symlinks before collapsing '..' to mount the file we validated.
         kubeconfig = os.path.realpath(config.kubeconfig_file_path)
@@ -37,21 +51,14 @@ def build_scenario_commands(
         )
         es_template = PODMAN_ES_TEMPLATE
     elif runner_type == KrknRunnerType.CLI_RUNNER:
-        env_list = ""
-        for parameter in scenario.parameters:
-            param_name = parameter.get_name(return_krknhub_name=False)
-            env_list += f'--{param_name} "{parameter.get_value()}" '
-
         command = KRKNCTL_TEMPLATE.format(
             wait_duration=scenario.scenario_wait_duration(config.wait_duration),
-            env_list=env_list,
+            scenario_args=scenario_args,
             kubeconfig=shlex.quote(config.kubeconfig_file_path),
             name=scenario.krknctl_name,
         )
         suffix = ""
         es_template = KRKNCTL_ES_TEMPLATE
-    else:
-        raise Exception("Unsupported runner type")
 
     reported_command = command + suffix
     elastic = config.elastic

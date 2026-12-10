@@ -1,4 +1,4 @@
-FROM quay.io/podman/stable:v5.7.0
+FROM quay.io/podman/stable:v6.2.1-immutable@sha256:1e0371fee6f525d3cc961036a1b5bfe664a2932218aebc461f8264004f7a6896
 
 LABEL org.opencontainers.image.title="Krkn-AI" \
       org.opencontainers.image.description="AI-powered chaos engineering tool using genetic algorithms with krkn" \
@@ -11,20 +11,9 @@ WORKDIR /app
 # Avoid slow mirror timeouts during dnf installs
 RUN printf "timeout=30\nretries=3\n" >> /etc/dnf/dnf.conf
 
-# Install system dependencies including podman, python, and required tools
 # hadolint ignore=DL3041
-RUN dnf install -y \
-    podman \
-    python3.12 \
-    python3-pip \
-    python3-devel \
-    gcc \
-    gcc-c++ \
-    make \
-    cmake \
-    wget \
-    tar \
-    git \
+RUN dnf upgrade -y \
+    && dnf install -y python3.12 python3.12-devel gcc gcc-c++ make cmake wget tar git \
     && dnf clean all
 
 # Install uv
@@ -33,18 +22,23 @@ RUN wget -qO- https://astral.sh/uv/install.sh | sh \
     && mv /root/.local/bin/uvx /usr/local/bin/uvx
 
 # Install kubectl
-ARG KUBECTL_VERSION=v1.31.4
-RUN wget -q https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl \
-    && mv kubectl /usr/local/bin/kubectl \
-    && chmod +x /usr/local/bin/kubectl
+ARG KUBECTL_VERSION=v1.36.8
+RUN url="https://dl.k8s.io/release/${KUBECTL_VERSION}/bin/linux/amd64/kubectl" \
+    && wget -q "$url" \
+    && wget -q "$url.sha256" \
+    && printf '%s  kubectl\n' "$(cat kubectl.sha256)" | sha256sum -c - \
+    && install -m 0755 kubectl /usr/local/bin/kubectl \
+    && rm kubectl kubectl.sha256
 
 # Install OpenShift client (oc)
-ARG OC_VERSION=4.20.0
-RUN wget -q https://mirror.openshift.com/pub/openshift-v4/clients/ocp/${OC_VERSION}/openshift-client-linux.tar.gz \
-    && tar -xzf openshift-client-linux.tar.gz \
-    && mv oc /usr/local/bin/oc \
-    && chmod +x /usr/local/bin/oc \
-    && rm -f openshift-client-linux.tar.gz
+ARG OC_VERSION=4.20.49
+RUN url="https://mirror.openshift.com/pub/openshift-v4/clients/ocp/${OC_VERSION}" \
+    && wget -q "$url/openshift-client-linux.tar.gz" \
+    && wget -q "$url/sha256sum.txt" \
+    && grep -E '  openshift-client-linux\.tar\.gz$' sha256sum.txt | sha256sum -c - \
+    && tar -xzf openshift-client-linux.tar.gz oc \
+    && install -m 0755 oc /usr/local/bin/oc \
+    && rm oc openshift-client-linux.tar.gz sha256sum.txt
 
 # Skipping krknctl setup as we make use of krknhub as runner
 # Install krknctl

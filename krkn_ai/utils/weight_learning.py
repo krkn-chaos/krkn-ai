@@ -1,20 +1,34 @@
 """Learn fitness-query weights from a run, favoring queries that vary across scenarios."""
 
+import datetime
 import json
+import math
 import os
 import statistics
 from collections import defaultdict
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 from krkn_ai.utils.logger import get_logger
 
 logger = get_logger(__name__)
 
-
-import datetime
-from typing import Dict, List, Optional, Tuple
-
 DEFAULT_NOISE_FLOOR = 0.05
+
+
+def _finite_floats(values: List[float]) -> List[float]:
+    return [v for v in values if math.isfinite(v)]
+
+
+def _parse_prom_baseline_values(samples) -> List[float]:
+    vals: List[float] = []
+    for sample in samples:
+        try:
+            num = float(sample[1])
+        except (TypeError, ValueError, IndexError):
+            continue
+        if math.isfinite(num):
+            vals.append(num)
+    return vals
 
 
 def _discrimination(
@@ -27,16 +41,17 @@ def _discrimination(
     Uses a shared maximum scale across scenario and baseline values, and applies an additive noise
     floor to prevent explosive weights on near-zero baseline variance.
     """
-    if len(scenario_values) < 2:
+    finite_scenario = _finite_floats(scenario_values)
+    if len(finite_scenario) < 2:
         return 0.0
 
-    b_vals = baseline_values or []
-    all_vals = scenario_values + b_vals
+    b_vals = _finite_floats(baseline_values or [])
+    all_vals = finite_scenario + b_vals
     scale = max(abs(v) for v in all_vals)
     if scale == 0:
         return 0.0
 
-    spread = statistics.pstdev(scenario_values) / scale
+    spread = statistics.pstdev(finite_scenario) / scale
     noise = (statistics.pstdev(b_vals) / scale) if len(b_vals) > 1 else 0.0
 
     return spread / (noise + noise_floor)
@@ -99,17 +114,14 @@ def learn_weights(
                 )
 
                 if result and len(result) > 0 and "values" in result[0]:
-                    vals = [float(v[1]) for v in result[0]["values"]]
-                    baseline_data[q] = vals
+                    baseline_data[q] = _parse_prom_baseline_values(result[0]["values"])
                 else:
                     baseline_data[q] = []
             except Exception as e:
                 logger.debug("Failed to fetch baseline noise for query %s: %s", q, e)
                 baseline_data[q] = []
 
-    scores = {
-        q: _discrimination(v, baseline_data.get(q)) for q, v in by_query.items()
-    }
+    scores = {q: _discrimination(v, baseline_data.get(q)) for q, v in by_query.items()}
     total = sum(scores.values())
     if total <= 0:
         return {}

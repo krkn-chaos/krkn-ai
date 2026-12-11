@@ -1,11 +1,13 @@
 """Unit tests for learning fitness-query weights from a run."""
 
 import datetime
+import math
 from types import SimpleNamespace
 
 import pytest
 
 from krkn_ai.utils.weight_learning import (
+    _discrimination,
     learn_weights,
     load_learned_weights,
     save_learned_weights,
@@ -110,7 +112,9 @@ class TestSNRWeightLearning:
         ]
 
         class FakePromClient:
-            def process_prom_query_in_range(self, query, start_time, end_time, granularity):
+            def process_prom_query_in_range(
+                self, query, start_time, end_time, granularity
+            ):
                 if "quiet_metric" in query:
                     # Flat steady-state baseline: constant 10.0
                     return [{"values": [[0, "10.0"], [30, "10.0"], [60, "10.0"]]}]
@@ -130,7 +134,9 @@ class TestSNRWeightLearning:
         ]
 
         class FakePromClient:
-            def process_prom_query_in_range(self, query, start_time, end_time, granularity):
+            def process_prom_query_in_range(
+                self, query, start_time, end_time, granularity
+            ):
                 if "zero_noise" in query:
                     return [{"values": [[0, "5.0"], [30, "5.0"]]}]
                 else:
@@ -150,7 +156,9 @@ class TestSNRWeightLearning:
         t_end = datetime.datetime(2026, 1, 1, 12, 5, 0, tzinfo=datetime.timezone.utc)
 
         class CapturingPromClient:
-            def process_prom_query_in_range(self, query, start_time, end_time, granularity):
+            def process_prom_query_in_range(
+                self, query, start_time, end_time, granularity
+            ):
                 captured_window["start"] = start_time
                 captured_window["end"] = end_time
                 return [{"values": [[0, "5.0"]]}]
@@ -172,9 +180,51 @@ class TestSNRWeightLearning:
         ]
 
         class BrokenPromClient:
-            def process_prom_query_in_range(self, query, start_time, end_time, granularity):
+            def process_prom_query_in_range(
+                self, query, start_time, end_time, granularity
+            ):
                 raise RuntimeError("Prometheus timeout")
 
         weights = learn_weights(results, items, prom_client=BrokenPromClient())
         assert weights["metric_a"] == 1.0
         assert weights["metric_b"] == 0.0
+
+    def test_prom_nan_and_inf_baseline_samples_filtered(self):
+        items = [_item(0, "cpu_throttle"), _item(1, "restarts")]
+        results = [
+            _scenario([(0, 0.0), (1, 0.0)]),
+            _scenario([(0, 10.0), (1, 10.0)]),
+        ]
+
+        class NaNPromClient:
+            def process_prom_query_in_range(
+                self, query, start_time, end_time, granularity
+            ):
+                if "cpu_throttle" in query:
+                    return [
+                        {
+                            "values": [
+                                [0, "0.01"],
+                                [30, "NaN"],
+                                [60, "+Inf"],
+                                [90, "-Inf"],
+                                [120, "not-a-number"],
+                                [150, "0.02"],
+                            ]
+                        }
+                    ]
+                return [{"values": [[0, "NaN"], [30, "NaN"]]}]
+
+        weights = learn_weights(results, items, prom_client=NaNPromClient())
+        assert set(weights) == {"cpu_throttle", "restarts"}
+        assert all(math.isfinite(w) for w in weights.values())
+        assert abs(sum(weights.values()) - 1.0) < 0.001
+
+    def test_discrimination_ignores_non_finite_values(self):
+        assert _discrimination([float("nan"), 10.0]) == 0.0
+        score = _discrimination(
+            [0.0, 10.0],
+            baseline_values=[float("nan"), float("inf"), 1.0, 1.0],
+        )
+        assert math.isfinite(score)
+        assert score > 0.0

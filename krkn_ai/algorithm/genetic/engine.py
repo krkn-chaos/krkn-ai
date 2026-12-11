@@ -368,7 +368,10 @@ class GeneticAlgorithm(BaseEngine):
         )
         summary_reporter.save(self.output_dir)
 
-        self._save_learned_weights()
+        try:
+            self._save_learned_weights()
+        except Exception as error:
+            logger.warning("Failed to save learned fitness weights: %s", error)
 
         if self.elastic_client is not None:
             self.elastic_client.index_run_summary(
@@ -380,7 +383,7 @@ class GeneticAlgorithm(BaseEngine):
         items = self.config.fitness_function.items
         if not items:
             return
-            
+
         prom_client = getattr(self.krkn_client, "prom_client", None)
         baseline_window = getattr(self, "baseline_window", None)
         weights = learn_weights(

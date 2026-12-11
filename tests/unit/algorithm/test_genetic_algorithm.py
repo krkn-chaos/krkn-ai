@@ -523,3 +523,19 @@ class TestGeneticAlgorithmCoreMethods:
         engine.health_check_reporter.plot_report.assert_called_once_with(
             mock_command_run_result
         )
+
+    def test_save_logs_warning_and_completes_when_weight_learning_fails(
+        self, genetic_algorithm
+    ):
+        engine = genetic_algorithm
+        engine.elastic_client = Mock()
+        with (
+            patch.object(
+                engine, "_save_learned_weights", side_effect=RuntimeError("nan failure")
+            ),
+            patch("krkn_ai.algorithm.genetic.engine.logger") as mock_logger,
+        ):
+            engine.save()
+
+        mock_logger.warning.assert_called_once()
+        engine.elastic_client.index_run_summary.assert_called_once()

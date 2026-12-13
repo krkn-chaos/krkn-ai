@@ -4,7 +4,7 @@ import os
 from concurrent.futures import ThreadPoolExecutor
 from enum import Enum
 from itertools import repeat
-from typing import Dict, List, Optional, Union
+from typing import Dict, List, Optional, Sequence, Union
 
 import yaml
 from pydantic import BaseModel
@@ -123,7 +123,9 @@ def recommend_fitness_queries(
     validation_jobs = []
     for entry in get_base_catalog():
         missing = [m for m in entry.requires if m not in available]
-        targets = active_namespaces if entry.scope is Scope.namespace else [None]
+        targets: Sequence[Optional[str]] = (
+            active_namespaces if entry.scope is Scope.namespace else [None]
+        )
 
         for namespace in targets:
             query = _safe_query(entry.resolved_query(namespace))

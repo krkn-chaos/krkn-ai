@@ -442,7 +442,9 @@ def load_logs(output_dir: str):
     for log_file in sorted(glob.glob(os.path.join(log_dir, log_glob))):
         base = os.path.basename(log_file)
         m = log_id_regex.match(base)
-        scen_id = int(m.group(1)) if m else base
+        scen_id = m.group(1) if m else base
+        if isinstance(scen_id, str) and scen_id.isdigit():
+            scen_id = int(scen_id)
 
         try:
             with open(log_file, "r", errors="replace") as f:

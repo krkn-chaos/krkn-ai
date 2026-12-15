@@ -373,3 +373,20 @@ container-scenarios ran for 3m12s
         logs = load_logs("/tmp")
         assert len(logs) == 1
         assert logs[0]["scenario_id"] == 9
+
+
+def test_load_logs_keeps_non_numeric_scenario_id():
+    log_content = """
+2026-03-17 11:58:12,164 [INFO] some message
+
+container-scenarios ran for 3m12s
+"""
+    with (
+        patch("os.path.isdir", return_value=True),
+        patch("krkn_ai.dashboard.data_loader.load_config_yaml", return_value=None),
+        patch("glob.glob", return_value=["/tmp/logs/scenario_baseline.log"]),
+        patch("builtins.open", mock_open(read_data=log_content)),
+    ):
+        logs = load_logs("/tmp")
+        assert len(logs) == 1
+        assert logs[0]["scenario_id"] == "baseline"

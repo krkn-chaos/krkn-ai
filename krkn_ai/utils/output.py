@@ -44,12 +44,16 @@ def fmt_to_glob(fmt: str) -> str:
 def fmt_to_id_regex(fmt: str) -> re.Pattern:
     """
     Convert a name-format string into a compiled, anchored regex with one
-    capture group for the %s (scenario ID) placeholder. The capture group
-    matches digits only (\\d+). Assumes %s is present in fmt and occurs
-    exactly once.
+    capture group for the %s (scenario ID) placeholder. A scenario ID is either
+    numeric (``42``) or a label (``baseline``), so the capture group accepts
+    both. Assumes %s is present in fmt and occurs exactly once.
     """
     pattern = re.escape(fmt)
-    pattern = pattern.replace("%g", ".*").replace("%s", r"(\d+)").replace("%c", ".*")
+    pattern = (
+        pattern.replace("%g", ".*")
+        .replace("%s", r"(\d+|[A-Za-z][\w-]*)")
+        .replace("%c", ".*")
+    )
     return re.compile(f"^{pattern}$")
 
 

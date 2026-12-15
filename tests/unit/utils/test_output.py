@@ -29,6 +29,13 @@ class TestFmtToIdRegex:
         assert match is not None
         assert match.group(1) == "17"
 
+    def test_non_numeric_scenario_id_is_captured(self):
+        # A baseline run records its scenario id as the label "baseline".
+        regex = fmt_to_id_regex("scenario_%s.log")
+        match = regex.match("scenario_baseline.log")
+        assert match is not None
+        assert match.group(1) == "baseline"
+
     def test_non_matching_filename_returns_none(self):
         regex = fmt_to_id_regex("scenario_%s.log")
         assert regex.match("other_file.log") is None

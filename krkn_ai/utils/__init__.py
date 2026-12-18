@@ -24,7 +24,9 @@ def id_generator() -> Iterator[int]:
 def _terminate_process_group(process, grace_period=5):
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
+    except (ProcessLookupError, PermissionError):
+        # PermissionError (EPERM) is raised on macOS when the process has
+        # already exited but has not been reaped yet.
         process.wait()
         return
 
@@ -33,13 +35,13 @@ def _terminate_process_group(process, grace_period=5):
         process.poll()
         try:
             os.killpg(process.pid, 0)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             break
         time.sleep(min(0.05, max(0, deadline - time.monotonic())))
     else:
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except ProcessLookupError:
+        except (ProcessLookupError, PermissionError):
             pass
 
     process.wait()

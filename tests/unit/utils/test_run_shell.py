@@ -134,3 +134,57 @@ class TestRunShell:
         mock_popen.assert_not_called()
         assert logs == ""
         assert returncode == -15
+
+
+class TestTerminateProcessGroup:
+    """_terminate_process_group handles already-exited processes on macOS."""
+
+    def test_permission_error_on_sigterm_reaps_and_returns(self, monkeypatch):
+        class FakeProcess:
+            pid = 424242
+
+            def __init__(self):
+                self.waited = False
+
+            def wait(self):
+                self.waited = True
+                return 0
+
+            def poll(self):
+                return 0
+
+        process = FakeProcess()
+
+        def killpg(pid, sig):
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(utils_module.os, "killpg", killpg)
+        utils_module._terminate_process_group(process)
+        assert process.waited
+
+    def test_permission_error_while_polling_breaks_and_reaps(self, monkeypatch):
+        class FakeProcess:
+            pid = 424243
+
+            def __init__(self):
+                self.waited = False
+
+            def wait(self):
+                self.waited = True
+                return 0
+
+            def poll(self):
+                return None
+
+        process = FakeProcess()
+        calls = []
+
+        def killpg(pid, sig):
+            calls.append(sig)
+            if sig == 0:
+                raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(utils_module.os, "killpg", killpg)
+        utils_module._terminate_process_group(process, grace_period=1)
+        assert calls == [signal.SIGTERM, 0]
+        assert process.waited

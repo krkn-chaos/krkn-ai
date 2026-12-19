@@ -70,6 +70,39 @@ class TestLearnWeights:
         weights = learn_weights(results, items)
         assert set(weights) == {"known"}
 
+    @pytest.mark.parametrize("bad_value", [float("nan"), float("inf"), float("-inf")])
+    def test_non_finite_scores_do_not_crash_or_poison_other_queries(self, bad_value):
+        items = [_item(0, "noisy"), _item(1, "healthy")]
+        results = [
+            _scenario([(0, bad_value), (1, 1.0)]),
+            _scenario([(0, 2.0), (1, 10.0)]),
+        ]
+        weights = learn_weights(results, items)
+        assert weights == {"noisy": 0.0, "healthy": 1.0}
+
+    def test_retains_finite_signal_when_some_scenarios_are_non_finite(self):
+        items = [_item(0, "partial"), _item(1, "flat")]
+        results = [
+            _scenario([(0, float("nan")), (1, 5.0)]),
+            _scenario([(0, 1.0), (1, 5.0)]),
+            _scenario([(0, 9.0), (1, 5.0)]),
+        ]
+        weights = learn_weights(results, items)
+        assert weights == {"partial": 1.0, "flat": 0.0}
+
+    def test_all_non_finite_scores_returns_empty(self):
+        items = [_item(0, "broken")]
+        results = [
+            _scenario([(0, float("nan"))]),
+            _scenario([(0, float("inf"))]),
+        ]
+        assert learn_weights(results, items) == {}
+
+    def test_large_finite_magnitudes_do_not_overflow(self):
+        items = [_item(0, "huge")]
+        results = [_scenario([(0, -1e308)]), _scenario([(0, 1e308)])]
+        assert learn_weights(results, items) == {"huge": 1.0}
+
 
 class TestSaveLoad:
     @pytest.mark.parametrize(
@@ -91,6 +124,21 @@ class TestSaveLoad:
         path = str(tmp_path / "learned_weights.json")
         save_learned_weights({"q1": 0.7, "q2": 0.3}, path)
         assert load_learned_weights(path) == {"q1": 0.7, "q2": 0.3}
+
+    def test_save_rejects_non_finite_weights(self, tmp_path):
+        path = tmp_path / "learned_weights.json"
+        with pytest.raises(ValueError):
+            save_learned_weights({"q1": float("nan")}, str(path))
+        assert not path.exists()
+
+    def test_load_filters_invalid_and_non_finite_entries(self, tmp_path):
+        path = tmp_path / "learned_weights.json"
+        path.write_text(
+            '{"valid_float": 0.6, "valid_int": 1, "nan_w": NaN, "inf_w": Infinity, '
+            '"neg_w": -0.2, "bool_w": true, "str_w": "0.5", "null_w": null}',
+            encoding="utf-8",
+        )
+        assert load_learned_weights(str(path)) == {"valid_float": 0.6, "valid_int": 1.0}
 
     def test_missing_file_returns_empty(self, tmp_path):
         assert load_learned_weights(str(tmp_path / "nope.json")) == {}

@@ -140,6 +140,15 @@ class TestSaveLoad:
         )
         assert load_learned_weights(str(path)) == {"valid_float": 0.6, "valid_int": 1.0}
 
+    def test_load_drops_oversized_integer_without_losing_valid_weights(self, tmp_path):
+        path = tmp_path / "learned_weights.json"
+        huge_int = "1" + "0" * 400
+        path.write_text(
+            f'{{"valid": 0.8, "oversized": {huge_int}}}',
+            encoding="utf-8",
+        )
+        assert load_learned_weights(str(path)) == {"valid": 0.8}
+
     def test_missing_file_returns_empty(self, tmp_path):
         assert load_learned_weights(str(tmp_path / "nope.json")) == {}
 

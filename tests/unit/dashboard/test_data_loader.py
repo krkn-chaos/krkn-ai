@@ -116,6 +116,30 @@ def test_load_detailed_scenarios_data_no_files():
         assert df.empty
 
 
+def test_loaders_treat_run_directory_as_literal_path(tmp_path):
+    selected = tmp_path / "run[1]"
+    for run_dir, scenario_id in ((selected, 7), (tmp_path / "run1", 8)):
+        logs = run_dir / "logs"
+        logs.mkdir(parents=True)
+        (logs / f"scenario_{scenario_id}.log").write_text("test log")
+        generation = run_dir / "json" / "generation_0"
+        generation.mkdir(parents=True)
+        result = {
+            "scenario_id": scenario_id,
+            "start_time": "2026-11-03T10:00:00",
+            "health_check_results": {
+                "http://cart": [{"name": "cart", "timestamp": "2026-11-03T10:00:01"}]
+            },
+        }
+        (generation / f"scenario_{scenario_id}.json").write_text(json.dumps(result))
+
+    details = load_detailed_scenarios_data(str(selected))
+    log_entries = load_logs(str(selected))
+
+    assert list(details["scenario_id"]) == ["7"]
+    assert [entry["scenario_id"] for entry in log_entries] == [7]
+
+
 def test_load_detailed_scenarios_data_valid_yaml(tmp_path):
     yaml_content = """
 scenario_id: "scen_1"

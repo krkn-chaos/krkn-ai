@@ -349,8 +349,9 @@ def load_detailed_scenarios_data(output_dir: str):
     result_glob = fmt_to_glob(output_config.result_name_fmt)
     base_name, _ext = os.path.splitext(result_glob)
     result_files = []
+    escaped_dir = glob.escape(output_dir)
     for fmt in ("json", "yaml"):
-        pattern = os.path.join(output_dir, fmt, "generation_*", f"{base_name}.{fmt}")
+        pattern = os.path.join(escaped_dir, fmt, "generation_*", f"{base_name}.{fmt}")
         result_files.extend(glob.glob(pattern))
 
     rows = []
@@ -439,7 +440,8 @@ def load_logs(output_dir: str):
     ansi_re = re.compile(r"\x1b\[[0-9;]*m")
 
     results = []
-    for log_file in sorted(glob.glob(os.path.join(log_dir, log_glob))):
+    pattern = os.path.join(glob.escape(log_dir), log_glob)
+    for log_file in sorted(glob.glob(pattern)):
         base = os.path.basename(log_file)
         m = log_id_regex.match(base)
         scen_id = int(m.group(1)) if m else base

@@ -123,9 +123,9 @@ def recommend_fitness_queries(
     validation_jobs = []
     for entry in get_base_catalog():
         missing = [m for m in entry.requires if m not in available]
-        targets: Sequence[Optional[str]] = (
-            active_namespaces if entry.scope is Scope.namespace else [None]
-        )
+        targets: Sequence[Optional[str]] = [None]
+        if entry.scope is Scope.namespace:
+            targets = active_namespaces
 
         for namespace in targets:
             query = _safe_query(entry.resolved_query(namespace))

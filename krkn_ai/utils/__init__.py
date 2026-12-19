@@ -21,30 +21,73 @@ def id_generator() -> Iterator[int]:
         i += 1
 
 
+def _wait_for_process(process, timeout):
+    try:
+        process.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        logger.warning(
+            "Process %s did not exit within %.1f seconds; killing it",
+            process.pid,
+            timeout,
+        )
+        process.kill()
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            logger.warning("Process %s did not exit after SIGKILL", process.pid)
+
+
 def _terminate_process_group(process, grace_period=5):
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except (ProcessLookupError, PermissionError):
-        # PermissionError (EPERM) is raised on macOS when the process has
-        # already exited but has not been reaped yet.
-        process.wait()
+    except ProcessLookupError:
+        _wait_for_process(process, grace_period)
         return
+    except PermissionError as e:
+        # PermissionError (EPERM) is raised on macOS when the process has
+        # already exited but has not been reaped yet. A live group owned by
+        # another user raises the same error, so check whether our child is
+        # still running before treating it as exited.
+        if process.poll() is not None:
+            _wait_for_process(process, grace_period)
+            return
+        logger.warning(
+            "Permission denied sending SIGTERM to process group %s: %s",
+            process.pid,
+            e,
+        )
 
     deadline = time.monotonic() + grace_period
+    group_gone = False
     while time.monotonic() < deadline:
         process.poll()
         try:
             os.killpg(process.pid, 0)
-        except (ProcessLookupError, PermissionError):
+        except ProcessLookupError:
+            group_gone = True
+            break
+        except PermissionError as e:
+            if process.poll() is not None:
+                group_gone = True
+                break
+            logger.warning(
+                "Permission denied checking process group %s: %s", process.pid, e
+            )
             break
         time.sleep(min(0.05, max(0, deadline - time.monotonic())))
-    else:
+    if not group_gone:
         try:
             os.killpg(process.pid, signal.SIGKILL)
-        except (ProcessLookupError, PermissionError):
+        except ProcessLookupError:
             pass
+        except PermissionError as e:
+            logger.warning(
+                "Permission denied sending SIGKILL to process group %s: %s",
+                process.pid,
+                e,
+            )
 
-    process.wait()
+    _wait_for_process(process, grace_period)
 
 
 def run_shell(command, do_not_log=False, timeout=None, cancellation_event=None):

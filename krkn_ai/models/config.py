@@ -83,7 +83,7 @@ class BaselineConfig(BaseModel):
 
 
 class ScenarioConfig(BaseModel):
-    model_config = ConfigDict(populate_by_name=True)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
 
     application_outages: Optional[AppOutageScenarioConfig] = Field(
         alias="application-outages", default=None
@@ -292,6 +292,8 @@ class HealthCheckResult(BaseModel):
 
 
 class AdaptiveMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     enable: bool = False
     min: float = Field(default=0.05, ge=0.0, le=1.0)
     max: float = Field(default=0.9, ge=0.0, le=1.0)
@@ -323,6 +325,8 @@ class StoppingCriteria(BaseModel):
             many consecutive generations (limit of exploration reached).
             Set to None to disable this criterion.
     """
+
+    model_config = ConfigDict(extra="forbid")
 
     fitness_threshold: Optional[float] = None  # Stop when fitness score >= threshold
     generation_saturation: Optional[int] = (
@@ -361,6 +365,8 @@ class AlgorithmType(str, Enum):
 
 
 class GeneticAlgorithmConfig(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     generations: Optional[int] = 20
     duration: Optional[int] = None
     population_size: int = Field(default=10, ge=2)
@@ -398,6 +404,10 @@ class GeneticAlgorithmConfig(BaseModel):
 
 
 class ConfigFile(BaseModel):
+    # A misspelled key (e.g. ``populaton_size``) would otherwise be dropped and
+    # the run would silently use the default.
+    model_config = ConfigDict(extra="forbid")
+
     kubeconfig_file_path: str  # Path to kubeconfig
     parameters: Dict[str, ParameterValue] = {}
 

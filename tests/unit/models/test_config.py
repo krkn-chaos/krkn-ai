@@ -588,3 +588,46 @@ class TestConfigFileWaitDurationValidation:
     def test_wait_duration_rejects_negative(self):
         with pytest.raises(ValidationError):
             self._make_config(wait_duration=-1)
+
+
+class TestUnknownConfigKeys:
+    """A misspelled key must fail loudly instead of silently using the default."""
+
+    @staticmethod
+    def _load(tmp_path, body):
+        from krkn_ai.utils.fs import read_config_from_file
+
+        kubeconfig = tmp_path / "kubeconfig"
+        kubeconfig.write_text("")
+        path = tmp_path / "krkn-ai.yaml"
+        path.write_text(
+            f"kubeconfig_file_path: {kubeconfig}\n"
+            "fitness_function:\n  query: up\n"
+            "cluster_components:\n  namespaces: []\n" + body
+        )
+        return read_config_from_file(str(path))
+
+    @pytest.mark.parametrize(
+        "body, key",
+        [
+            ("genetic:\n  populaton_size: 40\n", "populaton_size"),
+            ("genetic:\n  stopping_criteria:\n    fitnes_threshold: 90\n", "fitnes"),
+            ("genetic:\n  adaptive_mutation:\n    enabled: true\n", "enabled"),
+            ("scenario:\n  pod-scenario:\n    enable: true\n", "pod-scenario"),
+            ("generations: 3\ngenetic:\n  population_size: 4\n", "generations"),
+            ("wait_durration: 5\n", "wait_durration"),
+        ],
+    )
+    def test_unknown_key_is_rejected(self, tmp_path, body, key):
+        with pytest.raises(ValidationError, match=key):
+            self._load(tmp_path, body)
+
+    def test_known_keys_and_aliases_still_load(self, tmp_path):
+        config = self._load(
+            tmp_path,
+            "genetic:\n  population_size: 4\n"
+            "scenario:\n  pod-scenarios:\n    enable: true\n  node_cpu_hog:\n    enable: true\n",
+        )
+        assert config.genetic.population_size == 4
+        assert config.scenario.pod_scenarios.enable
+        assert config.scenario.node_cpu_hog.enable

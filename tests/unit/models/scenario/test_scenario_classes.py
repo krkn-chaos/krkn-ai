@@ -558,11 +558,15 @@ class TestTimeScenario:
 
     @pytest.mark.parametrize(
         "namespaces",
-        [[], [Namespace(name="empty-ns", pods=[])]],
-        ids=["no-namespaces", "namespace-without-pods"],
+        [
+            [],
+            [Namespace(name="empty-ns", pods=[])],
+            [Namespace(name="unlabeled-ns", pods=[Pod(name="bare-pod", labels={})])],
+        ],
+        ids=["no-namespaces", "namespace-without-pods", "namespace-without-pod-labels"],
     )
     def test_time_scenario_targets_nodes_when_no_pods(self, namespaces):
-        """Test that TimeScenario falls back to node labels when no namespace has pods"""
+        """Test that TimeScenario falls back to node labels when no namespace has labeled pods"""
         node = Node(name="test-node", labels={"os": "linux"})
         cluster = ClusterComponents(namespaces=namespaces, nodes=[node])
 
@@ -570,6 +574,32 @@ class TestTimeScenario:
         assert scenario.object_type.value == "node"
         assert scenario.label_selector.value == "os=linux"
         assert scenario.namespace.value == ""
+
+    def test_time_scenario_skips_namespaces_with_only_unlabeled_pods(self):
+        """Test that TimeScenario ignores namespaces whose pods have no labels"""
+        from krkn_ai.utils.rng import rng
+
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(name="unlabeled-ns", pods=[Pod(name="bare-pod", labels={})]),
+                Namespace(
+                    name="labeled-ns",
+                    pods=[Pod(name="web-pod", labels={"app": "web"})],
+                ),
+            ],
+            nodes=[],
+        )
+
+        previous_rng, previous_seed = rng.rng, rng.seed
+        try:
+            for seed in range(20):
+                rng.set_seed(seed)
+                scenario = TimeScenario(cluster_components=cluster)
+                assert scenario.object_type.value == "pod"
+                assert scenario.namespace.value == "labeled-ns"
+                assert scenario.label_selector.value == "app=web"
+        finally:
+            rng.rng, rng.seed = previous_rng, previous_seed
 
     def test_time_scenario_raises_error_when_no_pods_or_node_labels(self):
         """Test that TimeScenario raises a clear error when there is nothing to target"""

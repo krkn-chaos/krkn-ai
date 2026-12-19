@@ -44,16 +44,17 @@ class TimeScenario(Scenario):
         ]
 
     def mutate(self):
-        # Pre-check if data is available for scenario. Without any pods the
-        # scenario can still target nodes, so only pick a namespace if one has pods.
-        namespaces_with_pods = [
+        # Pre-check if data is available for scenario. Without any labeled pods
+        # the scenario can still target nodes, so only pick a namespace that has
+        # at least one labeled pod.
+        namespaces_with_labeled_pods = [
             namespace
             for namespace in self._cluster_components.namespaces
-            if len(namespace.pods) > 0
+            if any(pod.labels for pod in namespace.pods)
         ]
         all_pod_labels = set()
-        if namespaces_with_pods:
-            namespace = rng.choice(namespaces_with_pods)
+        if namespaces_with_labeled_pods:
+            namespace = rng.choice(namespaces_with_labeled_pods)
             for p in namespace.pods:
                 for label, value in p.labels.items():
                     all_pod_labels.add(f"{label}={value}")

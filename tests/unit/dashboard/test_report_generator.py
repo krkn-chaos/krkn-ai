@@ -1,4 +1,5 @@
 import pandas as pd
+import pytest
 from bs4 import BeautifulSoup
 
 from krkn_ai.dashboard.report_generator import (
@@ -81,6 +82,49 @@ def test_generate_html_report_with_data():
     assert "scen1" in html
     assert "scen2" in html
     assert "svc1" in html
+
+
+@pytest.mark.parametrize("completed", [0, 1])
+def test_cancelled_report_excludes_provisional_fitness(completed):
+    finalized_scores = [10, 20, 30, 40] if completed else []
+    scores = finalized_scores + [90]
+    df = pd.DataFrame(
+        {
+            "scenario_id": list(range(1, len(scores) + 1)),
+            "generation_id": [0] * len(finalized_scores) + [completed],
+            "fitness_score": scores,
+            "duration_seconds": 10,
+            "scenario": "dummy-scenario",
+            "health_check_failure_score": 0,
+            "health_check_response_time_score": 0,
+            "krkn_failure_score": 0,
+        }
+    )
+    progress = {
+        "completedGenerations": completed,
+        "fitnessFinalByScenario": {
+            f"{generation}:{scenario}": generation < completed
+            for generation, scenario in zip(df["generation_id"], df["scenario_id"])
+        },
+    }
+    html = generate_html_report(
+        df, df_results_all=df, run_progress=progress, run_status="cancelled"
+    )
+    soup = BeautifulSoup(html, "html.parser")
+    dashboard = soup.find(id="tab-dashboard")
+    metrics = {
+        card.select_one(".metric-lbl").get_text(): card.select_one(
+            ".metric-val"
+        ).get_text()
+        for card in dashboard.select(".metric-card")
+    }
+    assert metrics["Generations"] == str(completed)
+    assert metrics["Scenarios"] == str(len(scores))
+    assert metrics["Best Fitness"] == ("40.0%" if completed else "—")
+    assert metrics["Avg Fitness"] == ("25.0%" if completed else "—")
+    assert "Status: Cancelled" in soup.get_text()
+    assert "Provisional Fitness Results" in dashboard.get_text()
+    assert dashboard.find_all("table")[-1].select("tbody td")[2].get_text() == "90"
 
 
 def test_df_table():

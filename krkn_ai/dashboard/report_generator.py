@@ -30,7 +30,13 @@ from typing import Optional, List
 import pandas as pd
 import plotly.express as px
 
+from krkn_ai.constants import STATUS_CANCELLED
+from krkn_ai.dashboard.data_loader import (
+    completed_generation_count,
+    split_fitness_results,
+)
 from krkn_ai.dashboard.tabs.dashboard import (
+    fitness_summary,
     create_fitness_evolution_plot,
     create_scenario_distribution_plot,
     create_scenario_fitness_variation_plot,
@@ -459,6 +465,8 @@ def generate_html_report(
     anomaly_mode: str = "z_score",
     fitness_items: Optional[List] = None,
     learned_weights: Optional[dict] = None,
+    run_progress: Optional[dict] = None,
+    run_status: Optional[str] = None,
 ) -> str:
     """
     Generate a complete self-contained HTML report covering all six dashboard tabs.
@@ -475,6 +483,8 @@ def generate_html_report(
     anomaly_mode          : "z_score" or "pct_deviation" — determines which anomaly detectors fire.
     fitness_items        : Per-query fitness metadata from the run config.
     learned_weights      : Weights the engine learned from the run, keyed by query.
+    run_progress         : Completion and per-scenario fitness finality metadata.
+    run_status           : Execution status from the run summary.
 
     Returns
     -------
@@ -482,6 +492,10 @@ def generate_html_report(
     """
     ts = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
     src = df_results_all if df_results_all is not None else df_results
+    progress = run_progress or {}
+    completed = completed_generation_count(progress)
+    df_results, provisional = split_fitness_results(df_results, progress)
+    src, _ = split_fitness_results(src, progress)
 
     # Filter df_details
     df_det: Optional[pd.DataFrame] = None
@@ -500,21 +514,11 @@ def generate_html_report(
         if src is not None and not src.empty
         else pd.DataFrame()
     )
-    gens = (
-        int(non_bl["generation_id"].max() + 1)
-        if "generation_id" in non_bl.columns and not non_bl.empty
-        else 0
+    summary_rows = (
+        df_results if completed is not None or provisional is not None else non_bl
     )
-    n_sc = len(non_bl)
-    best_fit = (
-        f"{non_bl['fitness_score'].max():.1f}%"
-        if "fitness_score" in non_bl.columns and not non_bl.empty
-        else "—"
-    )
-    avg_fit = (
-        f"{non_bl['fitness_score'].mean():.1f}%"
-        if "fitness_score" in non_bl.columns and not non_bl.empty
-        else "—"
+    gens, n_sc, best_fit, avg_fit = fitness_summary(
+        summary_rows, completed, provisional
     )
     svc_filter = ", ".join(global_services) if global_services else "All"
     n_failed = len(df_failed) if df_failed is not None else 0
@@ -541,9 +545,13 @@ def generate_html_report(
     ]
 
     # Header
+    status = (
+        " &nbsp;|&nbsp; Status: Cancelled" if run_status == STATUS_CANCELLED else ""
+    )
     header = (
         f"<h1>Krkn-AI Dashboard Report</h1>"
         f"<p class='meta'>Generated: {ts}"
+        f"{status}"
         f" &nbsp;|&nbsp; Services: {svc_filter}"
         f" &nbsp;|&nbsp; Generations: {gens}"
         f" &nbsp;|&nbsp; Scenarios: {n_sc}"
@@ -562,6 +570,18 @@ def generate_html_report(
             ("Failed Scenarios", n_failed),
         ]
     )
+    if completed is not None:
+        summary_cards += (
+            "<p class='muted'>Generations completed is the run-wide count. "
+            "Fitness scores reflect finalized scenarios in the current selection.</p>"
+        )
+    provisional_section = ""
+    if provisional is not None and not provisional.empty:
+        provisional_section = _subsec(
+            "Provisional Fitness Results",
+            "<p class='muted'>These measurements are excluded from finalized fitness scores.</p>"
+            + _df_table(provisional),
+        )
     tab1 = _sec(
         "Dashboard",
         (
@@ -580,6 +600,7 @@ def generate_html_report(
                 "Generation & Scenario Details",
                 _dash_gen_details(df_results, fitness_items),
             )
+            + provisional_section
         ),
         "tab-dashboard",
     )

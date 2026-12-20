@@ -16,25 +16,58 @@ def use_relative_baseline(baseline, scores):
     return abs(baseline) > max(ZERO_BASELINE_EPS, RELATIVE_BASELINE_FRACTION * scale)
 
 
-def render_summary(df):
+def fitness_summary(df, completed_generations=None, provisional_df=None):
+    """Summarize finalized fitness, retaining the count of measured scenarios."""
+
+    def non_baseline(rows):
+        if rows is None:
+            return pd.DataFrame()
+        if "scenario_id" in rows.columns:
+            return rows[rows["scenario_id"].astype(str) != "baseline"]
+        return rows
+
+    # Preserve the CSV summary of legacy runs without completion metadata.
+    finalized = (
+        non_baseline(df)
+        if completed_generations is not None or provisional_df is not None
+        else pd.DataFrame(df)
+    )
+    provisional = non_baseline(provisional_df)
+    if completed_generations is None:
+        completed_generations = (
+            int(finalized["generation_id"].max() + 1)
+            if not finalized.empty and "generation_id" in finalized.columns
+            else 0
+        )
+    scores = finalized.get("fitness_score", pd.Series(dtype=float)).dropna()
+    best = f"{scores.max():.1f}%" if not scores.empty else "—"
+    average = f"{scores.mean():.1f}%" if not scores.empty else "—"
+    return completed_generations, len(finalized) + len(provisional), best, average
+
+
+def render_summary(df, completed_generations=None, provisional_df=None):
     st.header("Experiment Summary")
-    if df is None or df.empty:
+    if (
+        (df is None or df.empty)
+        and completed_generations is None
+        and (provisional_df is None or provisional_df.empty)
+    ):
         st.warning("Results data not yet available. Waiting for Krkn-AI engine...")
         return
 
-    # stats directly from CSV data
-    generations_completed = (
-        int(df["generation_id"].max() + 1) if "generation_id" in df.columns else 0
+    generations_completed, scenarios_executed, best_fitness, avg_fitness = (
+        fitness_summary(df, completed_generations, provisional_df)
     )
-    scenarios_executed = len(df)
-    best_fitness = df["fitness_score"].max() if "fitness_score" in df.columns else 0.0
-    avg_fitness = df["fitness_score"].mean() if "fitness_score" in df.columns else 0.0
 
     col1, col2, col3, col4 = st.columns(4)
     col1.metric("Generations Completed", generations_completed)
     col2.metric("Scenarios Executed", scenarios_executed)
-    col3.metric("Best Fitness Score", f"{best_fitness:.1f}%")
-    col4.metric("Avg Fitness Score", f"{avg_fitness:.1f}%")
+    col3.metric("Best Fitness Score", best_fitness)
+    col4.metric("Avg Fitness Score", avg_fitness)
+    if completed_generations is not None:
+        st.caption(
+            "Generations completed is the run-wide count. Fitness scores reflect finalized scenarios in the current selection."
+        )
 
 
 def create_fitness_evolution_plot(df):

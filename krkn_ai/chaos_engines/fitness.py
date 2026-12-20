@@ -233,7 +233,7 @@ class FitnessCalculator:
         return series_list[0]["values"][-1][1]
 
     def calculate_range_fitness(self, start, end, query):
-        """Measure fitness function for the range of test."""
+        """Measure range fitness on a sample grid aligned to the end of the test."""
         logger.debug("Calculating Range Fitness")
 
         if "$range$" in query:
@@ -246,12 +246,30 @@ class FitnessCalculator:
                 "You are missing $range$ in config.fitness_function.query to specify dynamic range. Fitness function will use specified range"
             )
 
+        # The Prometheus client rounds timestamps to whole seconds. Align
+        # the sample grid to the end while retaining earlier evaluations.
+        start_seconds = round(start.timestamp())
+        end_seconds = round(end.timestamp())
+        duration = end_seconds - start_seconds
+        step = min(100, max(1, duration))
+        aligned_start = end_seconds - (duration // step) * step
         result = self.prom_client.process_prom_query_in_range(
             query,
-            start_time=start,
+            start_time=datetime.datetime.fromtimestamp(aligned_start, tz=end.tzinfo),
             end_time=end,
-            granularity=100,
+            granularity=step,
         )
+        if aligned_start > start_seconds and (
+            not result or (len(result) == 1 and not result[0].get("values"))
+        ):
+            # A short-lived series may disappear before the aligned first
+            # sample. Preserve the original grid as a no-data fallback.
+            result = self.prom_client.process_prom_query_in_range(
+                query,
+                start_time=start,
+                end_time=end,
+                granularity=100,
+            )
         no_data_error = (
             f"Prometheus returned no data for query '{query}' in range "
             f"[{start}, {end}]. This may indicate the metric does not exist "

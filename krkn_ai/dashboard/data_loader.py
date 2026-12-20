@@ -9,6 +9,7 @@ import json
 
 from typing import List
 
+from krkn_ai.constants import STATUS_CANCELLED
 from krkn_ai.models.config import OutputConfig
 from krkn_ai.utils.output import fmt_to_glob, fmt_to_id_regex
 from krkn_ai.utils.weight_learning import load_learned_weights as read_learned_weights
@@ -52,6 +53,65 @@ def load_results_csv(output_dir: str):
     except Exception as e:
         logging.error(f"Failed to read {csv_path}: {e}")
         return True, None
+
+
+def completed_generation_count(progress: dict) -> int | None:
+    count = progress.get("completedGenerations")
+    return count if type(count) is int and count >= 0 else None
+
+
+def load_run_progress(output_dir: str, run_status: str | None = None) -> dict:
+    """Read fitness finality metadata, falling back to cancelled run summaries."""
+
+    def read_object(filename):
+        path = os.path.join(output_dir, filename)
+        try:
+            with open(path, encoding="utf-8") as f:
+                content = json.load(f)
+            return content if isinstance(content, dict) else {}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError) as e:
+            logging.warning("Could not read %s: %s", path, e)
+            return {}
+
+    progress = read_object("progress.json")
+    if completed_generation_count(progress) is None and (
+        run_status == STATUS_CANCELLED or progress.get("status") == STATUS_CANCELLED
+    ):
+        summary = read_object("results.json").get("summary")
+        if isinstance(summary, dict):
+            progress["completedGenerations"] = summary.get("generations_completed")
+        if completed_generation_count(progress) is None and not isinstance(
+            progress.get("fitnessFinalByScenario"), dict
+        ):
+            # A cancelled run with no completion metadata cannot establish finality.
+            progress["fitnessFinalByScenario"] = {}
+    return progress
+
+
+def split_fitness_results(df, progress: dict):
+    """Partition scenario rows into finalized and provisional fitness results."""
+    if df is None or df.empty:
+        return df, None
+
+    count = completed_generation_count(progress)
+    finality = progress.get("fitnessFinalByScenario")
+    if count is None and not isinstance(finality, dict):
+        return df, None  # Legacy artifacts without fitness finality metadata.
+
+    if "generation_id" not in df.columns or "scenario_id" not in df.columns:
+        return df.iloc[:0], df
+
+    final = pd.Series(True, index=df.index)
+    if count is not None:
+        final &= pd.to_numeric(df["generation_id"], errors="coerce") < count
+    if isinstance(finality, dict):
+        generations = df["generation_id"].astype(str).str.removesuffix(".0")
+        scenarios = df["scenario_id"].astype(str).str.removesuffix(".0")
+        keys = generations + ":" + scenarios
+        final &= keys.map(lambda key: finality.get(key) is True)
+    return df[final], df[~final]
 
 
 @st.cache_data(ttl=300)

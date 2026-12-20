@@ -11,6 +11,7 @@ from krkn_ai.constants import (
     STATUS_IN_PROGRESS,
     STATUS_COMPLETED,
     STATUS_FAILED,
+    STATUS_CANCELLED,
 )
 from krkn_ai.dashboard.data_loader import (
     load_results_csv,
@@ -23,6 +24,9 @@ from krkn_ai.dashboard.data_loader import (
     load_learned_weights,
     load_health_check_recos,
     map_slo_columns,
+    load_run_progress,
+    completed_generation_count,
+    split_fitness_results,
 )
 from krkn_ai.dashboard.tabs.dashboard import (
     render_summary,
@@ -121,6 +125,10 @@ def main():
     # Detect state purely from results.json
     running = is_execution_running(output_dir)
     run_status = get_run_status(output_dir)
+    run_progress = load_run_progress(output_dir, run_status)
+    completed_generations = completed_generation_count(run_progress)
+    if run_status is None and run_progress.get("status") == STATUS_CANCELLED:
+        run_status = STATUS_CANCELLED
 
     st.sidebar.header("Controls")
     if running:
@@ -131,6 +139,9 @@ def main():
         auto_refresh = False
     elif run_status == STATUS_COMPLETED:
         st.sidebar.success("Execution completed!")
+        auto_refresh = False
+    elif run_status == STATUS_CANCELLED:
+        st.sidebar.warning("Execution cancelled.")
         auto_refresh = False
     else:
         st.sidebar.warning("Execution status unknown.")
@@ -183,6 +194,7 @@ def main():
         or (df_details is not None and not df_details.empty)
         or bool(df_logs)
         or config_data is not None
+        or bool(run_progress)
     )
 
     # Build scenario_id -> scenario_name lookup from results
@@ -321,21 +333,25 @@ def main():
             )
             mask_bl = df_results["scenario_id"].apply(_norm_id) == "baseline"
             bl_df = df_results[mask_bl]
-            non_bl_df = df_results[~mask_bl]
+            non_bl_df, provisional_df = split_fitness_results(
+                df_results[~mask_bl], run_progress
+            )
             top_df = non_bl_df.sort_values(by=sort_col, ascending=False).head(
                 int(k_value)
             )
-            df_results = pd.concat([bl_df, top_df], ignore_index=True)
+            df_results = pd.concat([bl_df, top_df, provisional_df], ignore_index=True)
         elif filter_type == "Top P(%) scenarios by above score":
             p_value = st.sidebar.slider(
                 "Top Percentage (%):", min_value=1, max_value=100, value=25
             )
             mask_bl = df_results["scenario_id"].apply(_norm_id) == "baseline"
             bl_df = df_results[mask_bl]
-            non_bl_df = df_results[~mask_bl]
+            non_bl_df, provisional_df = split_fitness_results(
+                df_results[~mask_bl], run_progress
+            )
             cutoff = max(1, int(len(non_bl_df) * (p_value / 100.0)))
             top_df = non_bl_df.sort_values(by=sort_col, ascending=False).head(cutoff)
-            df_results = pd.concat([bl_df, top_df], ignore_index=True)
+            df_results = pd.concat([bl_df, top_df, provisional_df], ignore_index=True)
 
     df_failed = None
     if df_results is not None and not df_results.empty:
@@ -462,6 +478,8 @@ def main():
                     anomaly_mode=amode,
                     fitness_items=fitness_items,
                     learned_weights=learned_weights,
+                    run_progress=run_progress,
+                    run_status=run_status,
                 ).encode("utf-8")
 
         from datetime import datetime as _dt
@@ -474,6 +492,11 @@ def main():
             mime="text/html",
             use_container_width=True,
         )
+
+    df_results, df_provisional = split_fitness_results(df_results, run_progress)
+    df_results_all, _ = split_fitness_results(df_results_all, run_progress)
+    df_anom_src, _ = split_fitness_results(df_anom_src, run_progress)
+    has_provisional = df_provisional is not None and not df_provisional.empty
 
     # Tabs — include Lineage only when data exists
     has_lineage = df_lineage is not None and not df_lineage.empty
@@ -506,28 +529,42 @@ def main():
             st.info(
                 "No scenario results file found yet. Waiting for the run to produce `reports/all.csv`…"
             )
-        elif filters_active and df_results.empty:
+        elif (
+            filters_active
+            and (df_results is None or df_results.empty)
+            and not has_provisional
+        ):
             st.warning(
                 "No scenarios match the selected filters. Try adjusting the sidebar filters."
             )
         else:
-            render_summary(df_results)
+            render_summary(df_results, completed_generations, df_provisional)
             st.divider()
 
-            colA, colB = st.columns(2)
-            with colA:
-                render_scenario_distribution(df_results)
-            with colB:
-                render_scenario_fitness_variation(df_results)
+            if df_results is None or df_results.empty:
+                st.info("No finalized fitness results in the current selection.")
+            else:
+                colA, colB = st.columns(2)
+                with colA:
+                    render_scenario_distribution(df_results)
+                with colB:
+                    render_scenario_fitness_variation(df_results)
 
-            st.divider()
-            render_fitness_evolution(df_results)
-            st.divider()
-            render_generation_details(df_results, items=fitness_items)
-            st.divider()
-            render_baseline_delta(df_results_all)
-            st.divider()
-            render_improvement_trend(df_results_all)
+                st.divider()
+                render_fitness_evolution(df_results)
+                st.divider()
+                render_generation_details(df_results, items=fitness_items)
+                st.divider()
+                render_baseline_delta(df_results_all)
+                st.divider()
+                render_improvement_trend(df_results_all)
+
+            if has_provisional:
+                st.header("Provisional Fitness Results")
+                st.info(
+                    "These measurements are excluded from finalized fitness scores."
+                )
+                st.dataframe(df_provisional, hide_index=True)
 
     with tab_fitness:
         if not has_any_data:

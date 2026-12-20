@@ -11,6 +11,9 @@ from krkn_ai.dashboard.data_loader import (
     load_detailed_scenarios_data,
     load_health_check_csv,
     load_logs,
+    load_run_progress,
+    completed_generation_count,
+    split_fitness_results,
 )
 
 
@@ -55,6 +58,60 @@ def test_load_results_csv_exception():
         exists, df = load_results_csv("/tmp")
         assert exists is True
         assert df is None
+
+
+def test_split_fitness_results_matches_generation_and_scenario_ids():
+    rows = pd.DataFrame(
+        {
+            "generation_id": [0, 0, 0, 1],
+            "scenario_id": [1.0, 2.0, 3.0, 1.0],
+            "fitness_score": [10, 80, 85, 90],
+        }
+    )
+    progress = {
+        "completedGenerations": 1,
+        "fitnessFinalByScenario": {"0:1": True, "0:2": False, "1:1": True},
+    }
+    finalized, provisional = split_fitness_results(rows, progress)
+    assert finalized["fitness_score"].tolist() == [10]
+    assert provisional["fitness_score"].tolist() == [80, 85, 90]
+
+
+def test_load_run_progress_uses_cancelled_summary_when_progress_missing(tmp_path):
+    (tmp_path / "results.json").write_text(
+        json.dumps({"status": "cancelled", "summary": {"generations_completed": 1}})
+    )
+    progress = load_run_progress(str(tmp_path), "cancelled")
+    rows = pd.DataFrame(
+        {"generation_id": [0, 1], "scenario_id": [1, 2], "fitness_score": [40, 90]}
+    )
+    finalized, provisional = split_fitness_results(rows, progress)
+    assert completed_generation_count(progress) == 1
+    assert finalized["fitness_score"].tolist() == [40]
+    assert provisional["fitness_score"].tolist() == [90]
+
+
+def test_legacy_results_remain_available_without_finality_metadata(tmp_path):
+    rows = pd.DataFrame(
+        {"generation_id": [0], "scenario_id": [7], "fitness_score": [5]}
+    )
+    progress = load_run_progress(str(tmp_path), "completed")
+    finalized, provisional = split_fitness_results(rows, progress)
+    pd.testing.assert_frame_equal(finalized, rows)
+    assert provisional is None
+
+
+def test_cancelled_results_without_completion_metadata_stay_provisional(tmp_path):
+    (tmp_path / "progress.json").write_text(
+        json.dumps({"status": "cancelled", "fitnessFinalByScenario": None})
+    )
+    rows = pd.DataFrame(
+        {"generation_id": [0], "scenario_id": [1], "fitness_score": [90]}
+    )
+    progress = load_run_progress(str(tmp_path), "cancelled")
+    finalized, provisional = split_fitness_results(rows, progress)
+    assert finalized.empty
+    pd.testing.assert_frame_equal(provisional, rows)
 
 
 def test_load_config_yaml_not_exists():

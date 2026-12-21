@@ -547,24 +547,28 @@ def detect_hc_response_time_anomalies(
     return pd.DataFrame(anomalies)
 
 
-def _is_success_flag(value) -> bool:
+def _is_explicit_failure(value) -> bool:
+    """Return True only when a check record explicitly marks success as failed."""
     if isinstance(value, (bool, np.bool_)):
-        return bool(value)
-    if isinstance(value, (int, np.integer, float, np.floating)):
-        return value == 1
+        return not bool(value)
+    if isinstance(value, (int, np.integer)):
+        return value == 0
+    if isinstance(value, (float, np.floating)):
+        return not np.isnan(value) and value == 0
     if isinstance(value, str):
-        return value.strip().lower() == "true"
+        return value.strip().lower() in {"false", "0", "no"}
     return False
 
 
 def _prepare_valid_response_times(
     df_details: Optional[pd.DataFrame],
 ) -> pd.DataFrame:
-    """Keep only finite, non-negative response times from successful checks.
+    """Keep only finite, non-negative response times from non-failed checks.
 
     Failed health checks record response_time=-1 (or short HTTP error pages)
     which would otherwise skew averages negative, cancel latency spikes, or
-    appear as latency improvements.
+    appear as latency improvements. Null success fields (e.g. older records
+    loaded with success=None) are preserved when response_time is valid.
     """
     if df_details is None or df_details.empty:
         return pd.DataFrame()
@@ -580,7 +584,7 @@ def _prepare_valid_response_times(
         & (df["response_time"] >= 0)
     )
     if "success" in df.columns:
-        mask &= df["success"].map(_is_success_flag)
+        mask &= ~df["success"].map(_is_explicit_failure)
 
     df = df[mask].copy()
     if df.empty:

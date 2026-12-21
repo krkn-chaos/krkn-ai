@@ -146,6 +146,23 @@ def test_detect_service_rt_spikes_excludes_failed_non_negative_or_no_success():
     assert len(res_min) == 1
     assert res_min.iloc[0]["value"] == 1.0
 
+    # Older records loaded with success=None preserve valid >=0 response times
+    # while still dropping response_time=-1 and explicit success=False rows.
+    df_null_success = pd.DataFrame(
+        {
+            "scenario_id": ["baseline", "1", "1", "1", "2"],
+            "service": ["api", "api", "api", "api", "api"],
+            "response_time": [0.1, -1.0, 0.002, 1.0, 0.5],
+            "success": [None, None, False, None, None],
+        }
+    )
+    res_null = detect_service_response_time_spikes(df_null_success, mode=MODE_PCT)
+    assert len(res_null) == 2
+    by_scen = dict(zip(res_null["scenario_id"], res_null["value"]))
+    assert by_scen == {"1": 1.0, "2": 0.5}
+    assert create_service_response_time_heatmap_plot(df_null_success) is not None
+    assert create_service_response_time_zscore_heatmap_plot(df_null_success) is not None
+
 
 def test_service_rt_heatmaps_exclude_failed_and_guard_zero_baseline():
     # Failed-only non-baseline data with valid baseline must return None (not -1000ms).

@@ -548,8 +548,6 @@ def detect_hc_response_time_anomalies(
 
 
 def _is_success_flag(value) -> bool:
-    if pd.isna(value):
-        return False
     if isinstance(value, (bool, np.bool_)):
         return bool(value)
     if isinstance(value, (int, np.integer, float, np.floating)):

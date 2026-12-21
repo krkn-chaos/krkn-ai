@@ -117,9 +117,7 @@ def test_detect_service_rt_spikes_excludes_failed_negative_samples():
         }
     )
     assert detect_service_response_time_spikes(df_only_failed, mode=MODE_PCT).empty
-    assert detect_service_response_time_spikes(
-        df_only_failed, mode=MODE_ZSCORE
-    ).empty
+    assert detect_service_response_time_spikes(df_only_failed, mode=MODE_ZSCORE).empty
 
 
 def test_detect_service_rt_spikes_excludes_failed_non_negative_or_no_success():

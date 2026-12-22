@@ -3,6 +3,8 @@ import pandas as pd
 from krkn_ai.dashboard.tabs.anomalies import (
     _extract_baseline,
     detect_fitness_iqr_anomalies,
+    detect_hc_failure_surge,
+    detect_hc_response_time_anomalies,
     create_anomaly_overview_plot,
     MODE_ZSCORE,
     MODE_PCT,
@@ -85,3 +87,59 @@ def test_create_anomaly_overview_plot_valid():
     )
     fig = create_anomaly_overview_plot(df)
     assert fig is not None
+
+
+def _threshold_df():
+    return pd.DataFrame(
+        {
+            "scenario_id": [str(i) for i in range(8)],
+            "scenario": ["s"] * 8,
+            "generation_id": [0] * 8,
+            "fitness_score": [40.0, 42.0, 44.0, 45.0, 46.0, 48.0, 50.0, 30.0],
+            "health_check_failure_score": [
+                0.10,
+                0.11,
+                0.12,
+                0.12,
+                0.13,
+                0.14,
+                0.15,
+                0.30,
+            ],
+            "health_check_response_time_score": [
+                0.20,
+                0.21,
+                0.22,
+                0.22,
+                0.23,
+                0.24,
+                0.25,
+                0.45,
+            ],
+        }
+    )
+
+
+def test_fitness_threshold_is_baseline_when_only_below_baseline():
+    result = detect_fitness_iqr_anomalies(_threshold_df(), 45.0, MODE_ZSCORE)
+    by_id = result.set_index("scenario_id")
+    # 40 is inside the IQR fences, it is only flagged for being below the baseline
+    assert by_id.loc["0", "threshold"] == 45.0
+    # 30 is below the lower fence, so the fence is the threshold
+    assert by_id.loc["7", "threshold"] < 45.0
+    assert by_id.loc["7", "value"] < by_id.loc["7", "threshold"]
+
+
+def test_hc_failure_pct_threshold_matches_baseline_rule():
+    result = detect_hc_failure_surge(_threshold_df(), 0.10, MODE_PCT)
+    assert not result.empty
+    # default baseline_pct is 30, so the limit is 0.10 * 1.3
+    assert all(abs(t - 0.13) < 1e-9 for t in result["threshold"])
+    assert (result["value"] >= result["threshold"] - 1e-9).all()
+
+
+def test_hc_response_time_pct_threshold_matches_baseline_rule():
+    result = detect_hc_response_time_anomalies(_threshold_df(), 0.20, MODE_PCT)
+    assert not result.empty
+    assert all(abs(t - 0.26) < 1e-9 for t in result["threshold"])
+    assert (result["value"] >= result["threshold"] - 1e-9).all()

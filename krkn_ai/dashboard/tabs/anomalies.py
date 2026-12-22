@@ -150,6 +150,13 @@ def detect_fitness_iqr_anomalies(
             if fs < lower or (baseline_fitness is not None and fs < baseline_fitness)
             else "High Fitness (IQR)"
         )
+        if fs < lower:
+            threshold = lower
+        elif baseline_fitness is not None and fs < baseline_fitness:
+            # low fitness because it is below the baseline
+            threshold = baseline_fitness
+        else:
+            threshold = upper
         z = _zscore(fs, mean_fs, std_fs)
         pct_bl = (
             ((baseline_fitness - fs) / max(baseline_fitness, 1e-6) * 100)
@@ -166,7 +173,7 @@ def detect_fitness_iqr_anomalies(
                 else None,
                 "anomaly_type": atype,
                 "value": fs,
-                "threshold": lower if fs < lower else upper,
+                "threshold": threshold,
                 "baseline_ref": baseline_fitness,
                 "z_score": round(z, 3),
                 "severity": severity,
@@ -262,6 +269,7 @@ def detect_hc_failure_surge(
         hcf = float(row["health_check_failure_score"])
         z = _zscore(hcf, mean_hc, std_hc)
         reasons = []
+        threshold = upper
         if mode == MODE_ZSCORE:
             if hcf > upper:
                 reasons.append(
@@ -270,8 +278,11 @@ def detect_hc_failure_surge(
         else:  # MODE_PCT
             if baseline_hc_failure is not None and baseline_hc_failure > 0:
                 pct = ((hcf - baseline_hc_failure) / baseline_hc_failure) * 100
-                if abs(pct) >= cfg.get("baseline_pct", 30.0):
+                limit = cfg.get("baseline_pct", 30.0)
+                if abs(pct) >= limit:
                     direction = "above" if pct > 0 else "below"
+                    sign = 1 if pct > 0 else -1
+                    threshold = baseline_hc_failure * (1 + sign * limit / 100)
                     reasons.append(
                         f"{pct:+.1f}% {direction} baseline Health Check failure score {baseline_hc_failure:.3f}"
                     )
@@ -291,7 +302,7 @@ def detect_hc_failure_surge(
                 else None,
                 "anomaly_type": "Health Check Failure Surge",
                 "value": hcf,
-                "threshold": upper,
+                "threshold": threshold,
                 "baseline_ref": baseline_hc_failure,
                 "z_score": round(z, 3),
                 "severity": severity,
@@ -507,18 +518,26 @@ def detect_hc_response_time_anomalies(
         rt = float(row[col])
         z = _zscore(rt, mean_rt, std_rt)
         reasons = []
+        threshold = upper
         if mode == MODE_ZSCORE:
             if rt > upper:
                 reasons.append(
                     f"Health Check Response Time score {rt:.3f} above IQR upper fence {upper:.3f}"
                 )
-            if abs(z) >= cfg.get("z_threshold", 1.5):
+            z_limit = cfg.get("z_threshold", 1.5)
+            if abs(z) >= z_limit:
+                if rt <= upper:
+                    # flagged only by the z-score, so report the z-score bound
+                    threshold = mean_rt + (z_limit if z > 0 else -z_limit) * std_rt
                 reasons.append(f"Z-score {z:+.2f} vs run distribution")
         else:  # MODE_PCT
             if baseline_hc_rt is not None and baseline_hc_rt > 0:
                 pct = ((rt - baseline_hc_rt) / baseline_hc_rt) * 100
-                if abs(pct) >= cfg.get("baseline_pct", 30.0):
+                limit = cfg.get("baseline_pct", 30.0)
+                if abs(pct) >= limit:
                     direction = "above" if pct > 0 else "below"
+                    sign = 1 if pct > 0 else -1
+                    threshold = baseline_hc_rt * (1 + sign * limit / 100)
                     reasons.append(
                         f"{pct:+.1f}% {direction} baseline Health Check RT score {baseline_hc_rt:.3f}"
                     )
@@ -537,7 +556,7 @@ def detect_hc_response_time_anomalies(
                 else None,
                 "anomaly_type": "Health Check Response Time (Latency) Anomaly",
                 "value": rt,
-                "threshold": upper,
+                "threshold": threshold,
                 "baseline_ref": baseline_hc_rt,
                 "z_score": round(z, 3),
                 "severity": severity,

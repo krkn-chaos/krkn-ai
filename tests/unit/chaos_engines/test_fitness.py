@@ -194,6 +194,124 @@ class TestCalculatePointFitness:
 class TestCalculateRangeFitness:
     """Test calculate_range_fitness"""
 
+    @pytest.mark.parametrize(
+        "duration, query_window, expected_window",
+        [
+            (0, "$range$", "1m"),
+            (60, "$range$", "1m"),
+            (119, "$range$", "2m"),
+            (150, "$range$", "3m"),
+            (200, "$range$", "4m"),
+            (320, "$range$", "6m"),
+            (60, "5m", "5m"),
+        ],
+    )
+    def test_range_fitness_measures_at_experiment_end(
+        self, mock_prom_client, duration, query_window, expected_window
+    ):
+        query = f"max_over_time(test_metric[{query_window}])"
+        fitness_function = FitnessFunction(query=query, type=FitnessFunctionType.range)
+        calc = FitnessCalculator(mock_prom_client, fitness_function)
+        start = datetime.datetime(2024, 1, 1, 12, tzinfo=datetime.timezone.utc)
+        end = start + datetime.timedelta(seconds=duration)
+        fault_start = end - datetime.timedelta(seconds=10)
+
+        def query_range(query, start_time, end_time, granularity):
+            # Prometheus evaluates at fixed steps starting at start_time.
+            timestamps = range(
+                int(start_time.timestamp()),
+                int(end_time.timestamp()) + 1,
+                granularity,
+            )
+            return [
+                {
+                    "values": [
+                        [ts, "10" if ts >= fault_start.timestamp() else "0"]
+                        for ts in timestamps
+                    ]
+                }
+            ]
+
+        mock_prom_client.process_prom_query_in_range.side_effect = query_range
+
+        assert calc.calculate_range_fitness(start, end, query) == 10.0
+        call = mock_prom_client.process_prom_query_in_range.call_args
+        assert mock_prom_client.process_prom_query_in_range.call_count == 1
+        assert call.args == (f"max_over_time(test_metric[{expected_window}])",)
+        assert call.kwargs["end_time"] == end
+        step = call.kwargs["granularity"]
+        assert 1 <= step <= 100
+        query_start = call.kwargs["start_time"]
+        assert start <= query_start <= end
+        assert (end - query_start).total_seconds() % step == 0
+        if duration:
+            assert query_start < end
+
+    @pytest.mark.parametrize(
+        "duration, available_until",
+        [(90, 30), (250, 190), (350, 290), (119, 10)],
+    )
+    def test_range_fitness_uses_last_available_sample(
+        self, mock_prom_client, duration, available_until
+    ):
+        query = "sum(test_metric)"
+        fitness_function = FitnessFunction(query=query, type=FitnessFunctionType.range)
+        calc = FitnessCalculator(mock_prom_client, fitness_function)
+        start = datetime.datetime(2024, 1, 1, 12, tzinfo=datetime.timezone.utc)
+        end = start + datetime.timedelta(seconds=duration)
+        cutoff = int(start.timestamp()) + available_until
+
+        def query_range(query, start_time, end_time, granularity):
+            values = [
+                [ts, "7"]
+                for ts in range(
+                    round(start_time.timestamp()),
+                    round(end_time.timestamp()) + 1,
+                    granularity,
+                )
+                if ts < cutoff
+            ]
+            return [{"values": values}] if values else []
+
+        mock_prom_client.process_prom_query_in_range.side_effect = query_range
+
+        assert calc.calculate_range_fitness(start, end, query) == 7.0
+        # A short-lived series may exist only before the aligned sample grid.
+        # In that case, the original grid is queried to recover the available data.
+        assert mock_prom_client.process_prom_query_in_range.call_count == (
+            2 if duration == 119 else 1
+        )
+
+    def test_range_fitness_aligns_rounded_prometheus_timestamps(self, mock_prom_client):
+        query = "sum(test_metric)"
+        config = FitnessFunction(query=query, type=FitnessFunctionType.range)
+        calc = FitnessCalculator(mock_prom_client, config)
+        start = datetime.datetime(
+            2024, 1, 1, 12, microsecond=400000, tzinfo=datetime.timezone.utc
+        )
+        end = start + datetime.timedelta(seconds=119.2)
+
+        def query_range(query, start_time, end_time, granularity):
+            timestamps = range(
+                round(start_time.timestamp()),
+                round(end_time.timestamp()) + 1,
+                granularity,
+            )
+            return [
+                {
+                    "values": [
+                        [ts, "10" if ts == round(end.timestamp()) else "0"]
+                        for ts in timestamps
+                    ]
+                }
+            ]
+
+        mock_prom_client.process_prom_query_in_range.side_effect = query_range
+        assert calc.calculate_range_fitness(start, end, query) == 10.0
+        args = mock_prom_client.process_prom_query_in_range.call_args.kwargs
+        assert round(args["start_time"].timestamp()) == round(end.timestamp()) - 100
+        assert args["granularity"] == 100
+
     def test_calculate_range_fitness_success(self, mock_prom_client):
         fitness_function = FitnessFunction(
             query="max(kube_pod_container_status_restarts_total{$range$})",

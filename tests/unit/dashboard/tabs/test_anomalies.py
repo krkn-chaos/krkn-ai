@@ -143,3 +143,35 @@ def test_hc_response_time_pct_threshold_matches_baseline_rule():
     assert not result.empty
     assert all(abs(t - 0.26) < 1e-9 for t in result["threshold"])
     assert (result["value"] >= result["threshold"] - 1e-9).all()
+
+
+def _six_rows(col, values):
+    return pd.DataFrame(
+        {
+            "scenario_id": [str(i) for i in range(6)],
+            "scenario": [f"s{i}" for i in range(6)],
+            "generation_id": [0] * 6,
+            col: values,
+        }
+    )
+
+
+def test_fitness_threshold_is_baseline_when_above_upper_fence_but_below_baseline():
+    # the upper fence (10) is below the baseline (20), so 15 is flagged as low fitness
+    df = _six_rows("fitness_score", [10.0, 10.0, 10.0, 10.0, 10.0, 15.0])
+    result = detect_fitness_iqr_anomalies(df, 20.0, MODE_ZSCORE)
+    row = result.set_index("scenario_id").loc["5"]
+    assert row["anomaly_type"].startswith("Low Fitness")
+    assert row["threshold"] == 20.0
+
+
+def test_hc_response_time_zscore_threshold_for_low_outlier():
+    # 0.1 is below the upper fence, it is only flagged by the z-score
+    values = [0.5, 0.5, 0.5, 0.5, 0.5, 0.1]
+    df = _six_rows("health_check_response_time_score", values)
+    result = detect_hc_response_time_anomalies(df, None, MODE_ZSCORE)
+    row = result.set_index("scenario_id").loc["5"]
+    series = pd.Series(values)
+    expected = series.mean() - 1.5 * series.std(ddof=0)
+    assert abs(row["threshold"] - expected) < 1e-9
+    assert row["value"] < row["threshold"]

@@ -152,11 +152,11 @@ def detect_fitness_iqr_anomalies(
         )
         if fs < lower:
             threshold = lower
-        elif fs > upper:
-            threshold = upper
-        else:
-            # flagged only because it is below the baseline
+        elif baseline_fitness is not None and fs < baseline_fitness:
+            # low fitness because it is below the baseline
             threshold = baseline_fitness
+        else:
+            threshold = upper
         z = _zscore(fs, mean_fs, std_fs)
         pct_bl = (
             ((baseline_fitness - fs) / max(baseline_fitness, 1e-6) * 100)
@@ -524,7 +524,11 @@ def detect_hc_response_time_anomalies(
                 reasons.append(
                     f"Health Check Response Time score {rt:.3f} above IQR upper fence {upper:.3f}"
                 )
-            if abs(z) >= cfg.get("z_threshold", 1.5):
+            z_limit = cfg.get("z_threshold", 1.5)
+            if abs(z) >= z_limit:
+                if rt <= upper:
+                    # flagged only by the z-score, so report the z-score bound
+                    threshold = mean_rt + (z_limit if z > 0 else -z_limit) * std_rt
                 reasons.append(f"Z-score {z:+.2f} vs run distribution")
         else:  # MODE_PCT
             if baseline_hc_rt is not None and baseline_hc_rt > 0:

@@ -4,6 +4,8 @@ Genetic algorithm sizing tests
 
 from unittest.mock import patch
 
+import pytest
+
 from krkn_ai.models.cluster_components import (
     ClusterComponents,
     Container,
@@ -145,6 +147,26 @@ class TestCountTargetSpace:
         counters = ga_sizing.TARGET_SPACE_COUNTERS
         assert counters["container_scenarios"](cluster) == 1
         assert counters["pod_scenarios"](cluster) == 2
+
+    @pytest.mark.parametrize("unique_label", [False, True])
+    def test_pod_targets_skip_selectors_shared_with_disabled_pods(self, unique_label):
+        labels = {"service": "cart"}
+        if unique_label:
+            labels["pod"] = "enabled"
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="cart-a", labels=labels),
+                        Pod(name="cart-b", labels={"service": "cart"}, disabled=True),
+                    ],
+                )
+            ]
+        ).get_active_components()
+        counters = ga_sizing.TARGET_SPACE_COUNTERS
+        for name in ("pod_scenarios", "application_outages", "time_scenarios"):
+            assert counters[name](cluster) == int(unique_label)
 
     def test_deterministic_and_rng_free(self):
         """Counting is pure introspection over cluster_components: it must

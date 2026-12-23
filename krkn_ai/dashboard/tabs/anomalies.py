@@ -547,6 +547,52 @@ def detect_hc_response_time_anomalies(
     return pd.DataFrame(anomalies)
 
 
+def _is_explicit_failure(value) -> bool:
+    """Return True only when a check record explicitly marks success as failed."""
+    if isinstance(value, (bool, np.bool_)):
+        return not bool(value)
+    if isinstance(value, (int, np.integer)):
+        return value == 0
+    if isinstance(value, (float, np.floating)):
+        return not np.isnan(value) and value == 0
+    if isinstance(value, str):
+        return value.strip().lower() in {"false", "0", "no"}
+    return False
+
+
+def _prepare_valid_response_times(
+    df_details: Optional[pd.DataFrame],
+) -> pd.DataFrame:
+    """Keep only finite, non-negative response times from non-failed checks.
+
+    Failed health checks record response_time=-1 (or short HTTP error pages)
+    which would otherwise skew averages negative, cancel latency spikes, or
+    appear as latency improvements. Null success fields (e.g. older records
+    loaded with success=None) are preserved when response_time is valid.
+    """
+    if df_details is None or df_details.empty:
+        return pd.DataFrame()
+    required = {"scenario_id", "service", "response_time"}
+    if not required.issubset(df_details.columns):
+        return pd.DataFrame()
+
+    df = df_details.copy()
+    df["response_time"] = pd.to_numeric(df["response_time"], errors="coerce")
+    mask = (
+        df["response_time"].notna()
+        & np.isfinite(df["response_time"])
+        & (df["response_time"] >= 0)
+    )
+    if "success" in df.columns:
+        mask &= ~df["success"].map(_is_explicit_failure)
+
+    df = df[mask].copy()
+    if df.empty:
+        return pd.DataFrame()
+    df["scenario_id"] = df["scenario_id"].astype(str)
+    return df
+
+
 def detect_service_response_time_spikes(
     df_details: pd.DataFrame,
     global_services: Optional[List[str]] = None,
@@ -557,14 +603,9 @@ def detect_service_response_time_spikes(
     the YAML telemetry (df_details from load_detailed_scenarios_data).
     Baseline scenario_id is 'baseline'.
     """
-    if df_details is None or df_details.empty:
+    df = _prepare_valid_response_times(df_details)
+    if df.empty:
         return pd.DataFrame()
-    required = {"scenario_id", "service", "response_time"}
-    if not required.issubset(df_details.columns):
-        return pd.DataFrame()
-
-    df = df_details.copy()
-    df["scenario_id"] = df["scenario_id"].astype(str)
     if global_services:
         df = df[df["service"].isin(global_services)]
     if df.empty:
@@ -1094,13 +1135,9 @@ def create_duration_pct_baseline_plot(df_results: pd.DataFrame, baseline: dict):
 
 def create_service_response_time_zscore_heatmap_plot(df_details: pd.DataFrame):
     """Heatmap: service × scenario, colour = z-score of avg response time vs service distribution."""
-    if df_details is None or df_details.empty:
+    df = _prepare_valid_response_times(df_details)
+    if df.empty:
         return None
-    if not {"scenario_id", "service", "response_time"}.issubset(df_details.columns):
-        return None
-
-    df = df_details.copy()
-    df["scenario_id"] = df["scenario_id"].astype(str)
 
     agg = df.groupby(["scenario_id", "service"])["response_time"].mean().reset_index()
     agg["response_time_ms"] = agg["response_time"] * 1000
@@ -1161,13 +1198,9 @@ def create_service_response_time_zscore_heatmap_plot(df_details: pd.DataFrame):
 
 def create_service_response_time_heatmap_plot(df_details: pd.DataFrame):
     """Heatmap: service × scenario, colour = % change in avg response time vs baseline."""
-    if df_details is None or df_details.empty:
+    df = _prepare_valid_response_times(df_details)
+    if df.empty:
         return None
-    if not {"scenario_id", "service", "response_time"}.issubset(df_details.columns):
-        return None
-
-    df = df_details.copy()
-    df["scenario_id"] = df["scenario_id"].astype(str)
 
     # Per (scenario, service) mean response time in ms
     agg = df.groupby(["scenario_id", "service"])["response_time"].mean().reset_index()
@@ -1198,6 +1231,8 @@ def create_service_response_time_heatmap_plot(df_details: pd.DataFrame):
     else:
         # % change = (scenario_rt - baseline_rt) / baseline_rt * 100
         non_bl = agg[agg["scenario_id"] != "baseline"].copy()
+        if non_bl.empty:
+            return None
         non_bl["pct_change"] = non_bl.apply(
             lambda r: (
                 (
@@ -1205,7 +1240,7 @@ def create_service_response_time_heatmap_plot(df_details: pd.DataFrame):
                     / baseline_rt[r["service"]]
                     * 100
                 )
-                if r["service"] in baseline_rt.index
+                if r["service"] in baseline_rt.index and baseline_rt[r["service"]] > 0
                 else float("nan")
             ),
             axis=1,
@@ -1217,6 +1252,9 @@ def create_service_response_time_heatmap_plot(df_details: pd.DataFrame):
         title = "Service Response Time — % Change from Baseline (Scenario × Service)"
         color_scale = [[0.0, "#22c55e"], [0.5, "#f8fafc"], [1.0, "#ef4444"]]
         zmid = 0
+
+    if pivot.empty:
+        return None
 
     # Sort columns: numeric IDs ascending
     def _sort_key(s):

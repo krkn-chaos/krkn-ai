@@ -40,21 +40,21 @@ class AppOutageScenario(Scenario):
     def mutate(self):
         namespace_pod_tuple: List[Tuple[Namespace, Pod]] = []
 
-        # look for pods with labels
+        # Only use labels that cannot also target a disabled pod.
         for namespace in self._cluster_components.namespaces:
             for pod in namespace.pods:
-                if len(pod.labels) > 0:
+                if namespace.targetable_pod_labels(pod):
                     namespace_pod_tuple.append((namespace, pod))
 
         if len(namespace_pod_tuple) == 0:
             raise ScenarioParameterInitError(
-                "No pods found with labels for application outage scenario"
+                "No pods found with labels eligible for application outage scenario"
             )
 
         # Select a random namespace and pod from the tuple list
         namespace, pod = rng.choice(namespace_pod_tuple)
         labels = pod.labels
-        label = rng.choice(list(labels.keys()))
+        label = rng.choice(namespace.targetable_pod_labels(pod))
 
         # Update parameter values
         self.namespace.value = namespace.name

@@ -52,8 +52,18 @@ class Namespace(BaseModel):
     pvcs: List[PVC] = []
     vmis: List[VMI] = []
     disabled: bool = False
+    # (label, value) of pods dropped by get_active_components
+    _disabled_pod_labels: Set[Tuple[str, str]] = PrivateAttr(default_factory=set)
     # (label, value, container) of the containers dropped by get_active_components
     _disabled_containers: Set[Tuple[str, str, str]] = PrivateAttr(default_factory=set)
+
+    def targetable_pod_labels(self, pod: Pod) -> List[str]:
+        """Return labels that do not also select a disabled pod in this namespace."""
+        return [
+            label
+            for label, value in pod.labels.items()
+            if (label, value) not in self._disabled_pod_labels
+        ]
 
     def can_target_container(self, pod: Pod, label: str, container: str) -> bool:
         """Whether no pod sharing this label has the container disabled. Krkn
@@ -112,6 +122,12 @@ class ClusterComponents(BaseModel):
                 vmis=[vmi for vmi in ns.vmis if not vmi.disabled],
                 disabled=ns.disabled,
             )
+            active_ns._disabled_pod_labels = ns._disabled_pod_labels | {
+                (label, value)
+                for p in ns.pods
+                if p.disabled
+                for label, value in p.labels.items()
+            }
             active_ns._disabled_containers = ns._disabled_containers | {
                 (label, value, c.name)
                 for p in ns.pods

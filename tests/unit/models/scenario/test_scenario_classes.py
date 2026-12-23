@@ -86,6 +86,106 @@ class TestPodScenario:
             PodScenario(cluster_components=cluster)
 
 
+@pytest.mark.parametrize(
+    "scenario_cls, selector_attr, unique_selector, shared_selector",
+    [
+        (PodScenario, "pod_label", "pod=enabled", "service=cart"),
+        (AppOutageScenario, "pod_selector", "{pod: enabled}", "{service: cart}"),
+        (TimeScenario, "label_selector", "pod=enabled", "service=cart"),
+    ],
+)
+def test_pod_level_scenarios_avoid_labels_shared_with_disabled_pods(
+    scenario_cls, selector_attr, unique_selector, shared_selector
+):
+    cluster = ClusterComponents(
+        namespaces=[
+            Namespace(
+                name="shop",
+                pods=[
+                    Pod(name="cart-a", labels={"service": "cart", "pod": "enabled"}),
+                    Pod(name="cart-b", labels={"service": "cart"}, disabled=True),
+                ],
+            ),
+            Namespace(
+                name="other",
+                pods=[Pod(name="cart-c", labels={"service": "cart"})],
+            ),
+            Namespace(
+                name="blocked",
+                pods=[
+                    Pod(name="worker-a", labels={"app": "worker"}),
+                    Pod(name="worker-b", labels={"app": "worker"}, disabled=True),
+                ],
+            ),
+        ]
+    )
+    active = cluster.get_active_components()
+    expected = {("shop", unique_selector), ("other", shared_selector)}
+    for inventory in (
+        active,
+        active.get_active_components(),
+        active.model_copy(deep=True),
+    ):
+        targets = set()
+        test_rng = RNG(42)
+        with (
+            patch(f"{scenario_cls.__module__}.rng", test_rng),
+            patch("krkn_ai.models.scenario.parameters.rng", test_rng),
+        ):
+            scenario = scenario_cls(cluster_components=inventory)
+            for _ in range(100):
+                targets.add(
+                    (scenario.namespace.value, getattr(scenario, selector_attr).value)
+                )
+                scenario.mutate()
+        assert targets == expected
+
+
+@pytest.mark.parametrize("scenario_cls", [PodScenario, AppOutageScenario, TimeScenario])
+def test_pod_level_scenarios_reject_when_only_shared_label_remains(scenario_cls):
+    cluster = ClusterComponents(
+        namespaces=[
+            Namespace(
+                name="shop",
+                pods=[
+                    Pod(name="cart-a", labels={"service": "cart"}),
+                    Pod(name="cart-b", labels={"service": "cart"}, disabled=True),
+                ],
+            )
+        ]
+    ).get_active_components()
+
+    with pytest.raises(ScenarioParameterInitError):
+        scenario_cls(cluster_components=cluster)
+
+
+def test_time_scenario_falls_back_to_nodes_when_no_eligible_pod_label():
+    cluster = ClusterComponents(
+        namespaces=[
+            Namespace(
+                name="shop",
+                pods=[
+                    Pod(name="cart-a", labels={"service": "cart"}),
+                    Pod(name="cart-b", labels={"service": "cart"}, disabled=True),
+                ],
+            )
+        ],
+        nodes=[Node(name="worker", labels={"kubernetes.io/hostname": "worker"})],
+    ).get_active_components()
+
+    test_rng = RNG(42)
+    with (
+        patch("krkn_ai.models.scenario.scenario_time.rng", test_rng),
+        patch("krkn_ai.models.scenario.parameters.rng", test_rng),
+    ):
+        scenario = TimeScenario(cluster_components=cluster)
+        for _ in range(20):
+            assert scenario.object_type.value == "node"
+            assert scenario.label_selector.value == "kubernetes.io/hostname=worker"
+            assert scenario.namespace.value == ""
+            scenario.mutate()
+
+
 class TestContainerScenario:
     """Test ContainerScenario class"""
 

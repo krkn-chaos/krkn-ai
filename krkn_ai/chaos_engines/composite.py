@@ -4,9 +4,10 @@ import shlex
 import tempfile
 
 from krkn_ai.models.scenario.base import (
-    Scenario,
+    BaseScenario,
     CompositeDependency,
     CompositeScenario,
+    Scenario,
 )
 from krkn_ai.models.scenario.factory import ScenarioFactory
 from krkn_ai.utils.logger import get_logger
@@ -44,68 +45,59 @@ def build_graph_command(
 def _expand_composite_json(
     scenario: CompositeScenario, root: str = "root", depends_on: str = None
 ):
+    """Expand a CompositeScenario tree into a krknctl graph dict."""
+    result, _ = _expand_composite_node(scenario, root=root, depends_on=depends_on)
+    return result
+
+
+def _expand_composite_node(
+    scenario: BaseScenario,
+    root: str = "root",
+    depends_on: str | None = None,
+) -> tuple[dict, str]:
+    """Return (graph_dict, terminal_node_id) for a Scenario or CompositeScenario."""
     # krknctl puts these keys in container names, which only allow [a-zA-Z0-9_.-]
-    result = {}
-    scenario_a = scenario.scenario_a
-    scenario_b = scenario.scenario_b
+    if not isinstance(scenario, CompositeScenario):
+        if not isinstance(scenario, Scenario):
+            raise TypeError(f"Unsupported scenario type: {type(scenario).__name__}")
+        return {root: _generate_scenario_json(scenario, depends_on=depends_on)}, root
 
     key_root = root
     key_a = root + "l"
     key_b = root + "r"
 
-    if scenario.dependency == CompositeDependency.NONE:
-        result[key_root] = _generate_scenario_json(
+    if scenario.dependency == CompositeDependency.A_ON_B:
+        graph_b, b_terminal = _expand_composite_node(
+            scenario.scenario_b, root=key_b, depends_on=depends_on
+        )
+        graph_a, a_terminal = _expand_composite_node(
+            scenario.scenario_a, root=key_a, depends_on=b_terminal
+        )
+        return {**graph_b, **graph_a}, a_terminal
+
+    if scenario.dependency == CompositeDependency.B_ON_A:
+        graph_a, a_terminal = _expand_composite_node(
+            scenario.scenario_a, root=key_a, depends_on=depends_on
+        )
+        graph_b, b_terminal = _expand_composite_node(
+            scenario.scenario_b, root=key_b, depends_on=a_terminal
+        )
+        return {**graph_a, **graph_b}, b_terminal
+
+    result = {
+        key_root: _generate_scenario_json(
             ScenarioFactory.create_dummy_scenario(), depends_on=depends_on
         )
-
-    if isinstance(scenario_a, CompositeScenario):
-        key = None
-        if scenario.dependency == CompositeDependency.A_ON_B:
-            key = key_b
-        elif scenario.dependency == CompositeDependency.B_ON_A:
-            key = depends_on
-        elif scenario.dependency == CompositeDependency.NONE:
-            key = key_root
-
-        result.update(_expand_composite_json(scenario_a, key_a, depends_on=key))
-    elif isinstance(scenario_a, Scenario):
-        key = None
-        if scenario.dependency == CompositeDependency.A_ON_B:
-            key = key_b
-        elif scenario.dependency == CompositeDependency.B_ON_A:
-            key = depends_on
-        elif scenario.dependency == CompositeDependency.NONE:
-            key = key_root
-
-        result[key_a] = _generate_scenario_json(
-            scenario_a,
-            depends_on=key,
-        )
-
-    if isinstance(scenario_b, CompositeScenario):
-        key = None
-        if scenario.dependency == CompositeDependency.A_ON_B:
-            key = depends_on
-        elif scenario.dependency == CompositeDependency.B_ON_A:
-            key = key_b
-        elif scenario.dependency == CompositeDependency.NONE:
-            key = key_root
-
-        result.update(_expand_composite_json(scenario_b, key_b, depends_on=key))
-    elif isinstance(scenario_b, Scenario):
-        key = None
-        if scenario.dependency == CompositeDependency.A_ON_B:
-            key = depends_on
-        elif scenario.dependency == CompositeDependency.B_ON_A:
-            key = key_a
-        elif scenario.dependency == CompositeDependency.NONE:
-            key = key_root
-        result[key_b] = _generate_scenario_json(
-            scenario_b,
-            depends_on=key,
-        )
-
-    return result
+    }
+    graph_a, _ = _expand_composite_node(
+        scenario.scenario_a, root=key_a, depends_on=key_root
+    )
+    graph_b, _ = _expand_composite_node(
+        scenario.scenario_b, root=key_b, depends_on=key_root
+    )
+    result.update(graph_a)
+    result.update(graph_b)
+    return result, key_root
 
 
 def _generate_scenario_json(scenario: Scenario, depends_on: str = None):

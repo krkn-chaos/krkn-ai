@@ -85,6 +85,59 @@ class TestPodScenario:
         ):
             PodScenario(cluster_components=cluster)
 
+    def test_pod_scenario_avoids_selectors_of_disabled_pod(self):
+        """PodScenario must not pick a label=value shared with a disabled pod in the same namespace."""
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(
+                            name="web-active",
+                            labels={"env": "prod", "role": "web"},
+                            containers=[Container(name="api")],
+                        ),
+                        Pod(
+                            name="db-disabled",
+                            labels={"env": "prod", "role": "db"},
+                            containers=[],
+                            disabled=True,
+                        ),
+                    ],
+                ),
+                Namespace(
+                    name="other",
+                    pods=[Pod(name="worker", labels={"env": "prod"})],
+                ),
+            ]
+        )
+        active = cluster.get_active_components()
+        picked = set()
+        for seed in range(50):
+            with patch("krkn_ai.models.scenario.scenario_pod.rng", RNG(seed)):
+                scenario = PodScenario(cluster_components=active)
+            picked.add((scenario.namespace.value, scenario.pod_label.value))
+
+        assert picked == {("shop", "role=web"), ("other", "env=prod")}
+
+    def test_pod_scenario_raises_when_all_labels_match_disabled_pod(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="web-1", labels={"env": "prod"}),
+                        Pod(name="web-2", labels={"env": "prod"}, disabled=True),
+                    ],
+                )
+            ]
+        )
+        active = cluster.get_active_components()
+        with pytest.raises(
+            ScenarioParameterInitError, match="No pods found with labels"
+        ):
+            PodScenario(cluster_components=active)
+
 
 class TestContainerScenario:
     """Test ContainerScenario class"""
@@ -446,6 +499,54 @@ class TestAppOutageScenario:
         ):
             AppOutageScenario(cluster_components=cluster)
 
+    def test_app_outage_avoids_selectors_of_disabled_pod(self):
+        """AppOutageScenario must not pick a selector matching a disabled pod in the same namespace."""
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="web-active", labels={"env": "prod", "role": "web"}),
+                        Pod(
+                            name="db-disabled",
+                            labels={"env": "prod"},
+                            disabled=True,
+                        ),
+                    ],
+                ),
+                Namespace(
+                    name="other",
+                    pods=[Pod(name="worker", labels={"env": "prod"})],
+                ),
+            ]
+        )
+        active = cluster.get_active_components()
+        picked = set()
+        for seed in range(50):
+            with patch("krkn_ai.models.scenario.scenario_app_outage.rng", RNG(seed)):
+                scenario = AppOutageScenario(cluster_components=active)
+            picked.add((scenario.namespace.value, scenario.pod_selector.value))
+
+        assert picked == {("shop", "{role: web}"), ("other", "{env: prod}")}
+
+    def test_app_outage_raises_when_all_labels_match_disabled_pod(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="web-1", labels={"env": "prod"}),
+                        Pod(name="web-2", labels={"env": "prod"}, disabled=True),
+                    ],
+                )
+            ]
+        )
+        active = cluster.get_active_components()
+        with pytest.raises(
+            ScenarioParameterInitError, match="No pods found with labels"
+        ):
+            AppOutageScenario(cluster_components=active)
+
 
 class TestNodeMemoryHogScenario:
     """Test NodeMemoryHogScenario class"""
@@ -556,6 +657,52 @@ class TestTimeScenario:
         with pytest.raises(ScenarioParameterInitError, match="No labels found"):
             TimeScenario(cluster_components=cluster)
 
+    def test_time_scenario_avoids_disabled_pod_labels(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="blocked-only",
+                    pods=[
+                        Pod(name="a", labels={"env": "prod"}),
+                        Pod(name="b", labels={"env": "prod"}, disabled=True),
+                    ],
+                ),
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="web", labels={"env": "prod", "role": "web"}),
+                        Pod(name="db", labels={"env": "prod"}, disabled=True),
+                    ],
+                ),
+            ],
+            nodes=[],
+        )
+        active = cluster.get_active_components()
+        for seed in range(30):
+            with patch("krkn_ai.models.scenario.scenario_time.rng", RNG(seed)):
+                scenario = TimeScenario(cluster_components=active)
+            assert scenario.object_type.value == "pod"
+            assert scenario.namespace.value == "shop"
+            assert scenario.label_selector.value == "role=web"
+
+    def test_time_scenario_falls_back_to_node_when_pod_labels_all_blocked(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="web", labels={"env": "prod"}),
+                        Pod(name="db", labels={"env": "prod"}, disabled=True),
+                    ],
+                )
+            ],
+            nodes=[Node(name="worker-1", labels={"os": "linux"})],
+        )
+        active = cluster.get_active_components()
+        scenario = TimeScenario(cluster_components=active)
+        assert scenario.object_type.value == "node"
+        assert scenario.label_selector.value == "os=linux"
+
     @pytest.mark.parametrize(
         "namespaces",
         [[], [Namespace(name="empty-ns", pods=[])]],
@@ -577,6 +724,52 @@ class TestTimeScenario:
 
         with pytest.raises(ScenarioParameterInitError, match="No labels found"):
             TimeScenario(cluster_components=cluster)
+
+    def test_time_scenario_avoids_disabled_pod_labels(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="blocked-only",
+                    pods=[
+                        Pod(name="a", labels={"env": "prod"}),
+                        Pod(name="b", labels={"env": "prod"}, disabled=True),
+                    ],
+                ),
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="web", labels={"env": "prod", "role": "web"}),
+                        Pod(name="db", labels={"env": "prod"}, disabled=True),
+                    ],
+                ),
+            ],
+            nodes=[],
+        )
+        active = cluster.get_active_components()
+        for seed in range(30):
+            with patch("krkn_ai.models.scenario.scenario_time.rng", RNG(seed)):
+                scenario = TimeScenario(cluster_components=active)
+            assert scenario.object_type.value == "pod"
+            assert scenario.namespace.value == "shop"
+            assert scenario.label_selector.value == "role=web"
+
+    def test_time_scenario_falls_back_to_node_when_pod_labels_all_blocked(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="web", labels={"env": "prod"}),
+                        Pod(name="db", labels={"env": "prod"}, disabled=True),
+                    ],
+                )
+            ],
+            nodes=[Node(name="worker-1", labels={"os": "linux"})],
+        )
+        active = cluster.get_active_components()
+        scenario = TimeScenario(cluster_components=active)
+        assert scenario.object_type.value == "node"
+        assert scenario.label_selector.value == "os=linux"
 
 
 class TestNetworkScenario:

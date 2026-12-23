@@ -38,13 +38,14 @@ class AppOutageScenario(Scenario):
         ]
 
     def mutate(self):
-        namespace_pod_tuple: List[Tuple[Namespace, Pod]] = []
+        namespace_pod_tuple: List[Tuple[Namespace, Pod, List[str]]] = []
 
-        # look for pods with labels
+        # Skip label selectors that also match a disabled pod in the same namespace.
         for namespace in self._cluster_components.namespaces:
             for pod in namespace.pods:
-                if len(pod.labels) > 0:
-                    namespace_pod_tuple.append((namespace, pod))
+                safe_labels = namespace.targetable_pod_labels(pod)
+                if safe_labels:
+                    namespace_pod_tuple.append((namespace, pod, safe_labels))
 
         if len(namespace_pod_tuple) == 0:
             raise ScenarioParameterInitError(
@@ -52,15 +53,14 @@ class AppOutageScenario(Scenario):
             )
 
         # Select a random namespace and pod from the tuple list
-        namespace, pod = rng.choice(namespace_pod_tuple)
-        labels = pod.labels
-        label = rng.choice(list(labels.keys()))
+        namespace, pod, safe_labels = rng.choice(namespace_pod_tuple)
+        label = rng.choice(safe_labels)
 
         # Update parameter values
         self.namespace.value = namespace.name
 
         # pod_selector is a string of the form "{app: foo}"
-        self.pod_selector.value = f"{{{label}: {labels[label]}}}"
+        self.pod_selector.value = f"{{{label}: {pod.labels[label]}}}"
 
         self.block_traffic_type.value = rng.choice(
             ["[Ingress, Egress]", "[Ingress]", "[Egress]"]

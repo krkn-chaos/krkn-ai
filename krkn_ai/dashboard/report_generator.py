@@ -23,6 +23,7 @@ Public API
 
 from __future__ import annotations
 
+import math
 import os
 from datetime import datetime
 from typing import Optional, List
@@ -449,11 +450,16 @@ def _full_page(body: str, ts: str) -> str:
 
 # Public API
 def _norm_scenario_id(val) -> str:
-    """Normalize numeric-like scenario IDs consistently (e.g. '1.0', 1 -> '1')."""
-    try:
-        return str(int(float(val)))
-    except (ValueError, TypeError, OverflowError):
+    """Normalize integer-valued IDs ('1.0', 1 -> '1') without truncating '1.2'."""
+    if isinstance(val, bool):
         return str(val)
+    try:
+        num = float(val)
+        if math.isfinite(num) and num.is_integer():
+            return str(int(num))
+    except (ValueError, TypeError, OverflowError):
+        pass
+    return str(val)
 
 
 def generate_html_report(
@@ -551,9 +557,31 @@ def generate_html_report(
         and "scenario_id" in all_anomalies.columns
     ):
         normed_filter = {_norm_scenario_id(x) for x in filtered_scenario_ids}
-        all_anomalies = all_anomalies[
+        id_mask = (
             all_anomalies["scenario_id"].apply(_norm_scenario_id).isin(normed_filter)
-        ]
+        )
+        # detect_fitness_regression() stores the 1-indexed generation in both
+        # generation and scenario_id, so filter regression rows by active generations.
+        if (
+            "anomaly_type" in all_anomalies.columns
+            and "generation_id" in non_bl.columns
+        ):
+            active_gens = {
+                int(g) + 1
+                for g in pd.to_numeric(
+                    non_bl["generation_id"], errors="coerce"
+                ).dropna()
+            }
+            is_reg = all_anomalies["anomaly_type"] == "Fitness Regression"
+            gen_vals = (
+                pd.to_numeric(all_anomalies["generation"], errors="coerce")
+                if "generation" in all_anomalies.columns
+                else pd.Series(float("nan"), index=all_anomalies.index)
+            )
+            reg_mask = gen_vals.isin(active_gens)
+            all_anomalies = all_anomalies[id_mask.where(~is_reg, reg_mask)]
+        else:
+            all_anomalies = all_anomalies[id_mask]
     n_anom = len(all_anomalies)
     n_high = (
         int((all_anomalies["severity"] == "High").sum())

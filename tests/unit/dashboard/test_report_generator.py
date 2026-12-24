@@ -284,3 +284,97 @@ def test_generate_html_report_normalizes_numeric_scenario_ids():
         "html.parser",
     )
     assert "matched-svc" in str(soup.find(id="tab-detailed"))
+
+
+def test_generate_html_report_keeps_distinct_fractional_scenario_ids_separate():
+    df_results = pd.DataFrame(
+        {
+            "scenario_id": ["1.2"],
+            "generation_id": [0],
+            "fitness_score": [50.0],
+            "duration_seconds": [10.0],
+            "health_check_failure_score": [0.0],
+            "health_check_response_time_score": [0.0],
+            "krkn_failure_score": [0.0],
+            "scenario": ["scen1"],
+        }
+    )
+    df_details = pd.DataFrame(
+        {
+            "scenario_id": ["1.2", "1.9"],
+            "service": ["svc-kept", "svc-other"],
+            "seconds_into_scenario": [1.0, 1.0],
+            "response_time": [0.2, 0.3],
+            "success": [True, True],
+            "timestamp": ["2026-05-19T10:00:00Z", "2026-05-19T10:00:00Z"],
+            "status_code": [200, 200],
+            "error": ["None", "None"],
+        }
+    )
+    soup = BeautifulSoup(
+        generate_html_report(
+            df_results=df_results,
+            df_results_all=df_results,
+            df_details=df_details,
+            filtered_scenario_ids=["1.2"],
+        ),
+        "html.parser",
+    )
+    detailed_html = str(soup.find(id="tab-detailed"))
+    assert "svc-kept" in detailed_html
+    assert "svc-other" not in detailed_html
+
+
+def test_generate_html_report_filters_fitness_regression_by_active_generation():
+    df_all = pd.DataFrame(
+        {
+            "scenario_id": ["baseline", "10", "11", "20"],
+            "generation_id": [-1, 0, 1, 2],
+            "fitness_score": [50.0, 80.0, 40.0, 10.0],
+            "duration_seconds": [5.0, 10.0, 10.0, 10.0],
+            "health_check_failure_score": [0.0] * 4,
+            "health_check_response_time_score": [0.0] * 4,
+            "krkn_failure_score": [0.0] * 4,
+            "scenario": ["baseline", "s10", "s11", "s20"],
+        }
+    )
+    # Keep only scenario "11" in Generation 2 (generation_id=1); its ID ("11") != 2.
+    # Generation 2 regression (scenario_id=2) must be kept, while Gen 3 (scenario_id=3) is dropped.
+    soup = BeautifulSoup(
+        generate_html_report(
+            df_results=df_all[df_all["scenario_id"] == "11"].copy(),
+            df_results_all=df_all,
+            filtered_scenario_ids=["11"],
+        ),
+        "html.parser",
+    )
+    anom_text = soup.find(id="tab-anomalies").get_text()
+    assert "s11" in anom_text
+    assert "Generation 2" in anom_text
+    assert "Generation 3" not in anom_text
+    assert "s20" not in anom_text
+    assert "Anomalies: 2" in soup.find("p", class_="meta").get_text()
+
+    # Conversely, selecting scenario_id="2" in Gen 1 (generation_id=0) must NOT leak
+    # Generation 2's regression just because detect_fitness_regression sets scenario_id=2.
+    df_reverse = pd.DataFrame(
+        {
+            "scenario_id": ["baseline", "2", "11"],
+            "generation_id": [-1, 0, 1],
+            "fitness_score": [50.0, 80.0, 40.0],
+            "duration_seconds": [5.0, 10.0, 10.0],
+            "health_check_failure_score": [0.0] * 3,
+            "health_check_response_time_score": [0.0] * 3,
+            "krkn_failure_score": [0.0] * 3,
+            "scenario": ["baseline", "s2", "s11"],
+        }
+    )
+    rev_soup = BeautifulSoup(
+        generate_html_report(
+            df_results=df_reverse[df_reverse["scenario_id"] == "2"].copy(),
+            df_results_all=df_reverse,
+            filtered_scenario_ids=["2"],
+        ),
+        "html.parser",
+    )
+    assert "Generation 2" not in rev_soup.find(id="tab-anomalies").get_text()

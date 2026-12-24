@@ -146,6 +146,34 @@ class TestCountTargetSpace:
         assert counters["container_scenarios"](cluster) == 1
         assert counters["pod_scenarios"](cluster) == 2
 
+    def test_pod_target_counts_skip_selectors_shared_with_disabled_pods(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="ns",
+                    pods=[
+                        Pod(
+                            name="active",
+                            labels={"app": "web", "pod": "active"},
+                            containers=[Container(name="main")],
+                        ),
+                        Pod(
+                            name="disabled",
+                            labels={"app": "web"},
+                            containers=[Container(name="main")],
+                            disabled=True,
+                        ),
+                    ],
+                )
+            ]
+        ).get_active_components()
+
+        counters = ga_sizing.TARGET_SPACE_COUNTERS
+        assert counters["pod_scenarios"](cluster) == 1
+        assert counters["application_outages"](cluster) == 1
+        assert counters["container_scenarios"](cluster) == 1
+        assert counters["time_scenarios"](cluster) == 1
+
     def test_deterministic_and_rng_free(self):
         """Counting is pure introspection over cluster_components: it must
         never consume entropy from the shared global RNG, and repeated

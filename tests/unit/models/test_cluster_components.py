@@ -260,3 +260,38 @@ class TestActiveComponentsContainers:
             "cart",
             "istio-proxy",
         ]
+
+    def test_disabled_pod_labels_are_tracked_across_repeated_filtering(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="web", labels={"app": "web", "env": "prod"}),
+                        Pod(
+                            name="db",
+                            labels={"env": "prod", "tier": "db"},
+                            containers=[],
+                            disabled=True,
+                        ),
+                    ],
+                ),
+                Namespace(
+                    name="other",
+                    pods=[Pod(name="worker", labels={"env": "prod"})],
+                ),
+            ]
+        )
+
+        active = cluster.get_active_components()
+        shop_ns, other_ns = active.namespaces
+        assert not shop_ns.can_target_pod_label("env", "prod")
+        assert shop_ns.can_target_pod_label("app", "web")
+        assert other_ns.can_target_pod_label("env", "prod")
+
+        # Repeated filtering must preserve tracked disabled pod labels.
+        active_again = active.get_active_components()
+        assert not active_again.namespaces[0].can_target_pod_label("env", "prod")
+        assert active_again.namespaces[0].targetable_pod_labels(
+            active_again.namespaces[0].pods[0]
+        ) == ["app"]

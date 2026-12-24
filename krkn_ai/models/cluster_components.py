@@ -54,11 +54,25 @@ class Namespace(BaseModel):
     disabled: bool = False
     # (label, value, container) of the containers dropped by get_active_components
     _disabled_containers: Set[Tuple[str, str, str]] = PrivateAttr(default_factory=set)
+    # (label, value) pairs belonging to pods dropped as disabled by get_active_components
+    _disabled_pod_labels: Set[Tuple[str, str]] = PrivateAttr(default_factory=set)
 
     def can_target_container(self, pod: Pod, label: str, container: str) -> bool:
         """Whether no pod sharing this label has the container disabled. Krkn
         picks among all the pods matching the label."""
         return (label, pod.labels[label], container) not in self._disabled_containers
+
+    def can_target_pod_label(self, label: str, value: str) -> bool:
+        """Whether no disabled pod in this namespace shares this label=value selector."""
+        return (label, value) not in self._disabled_pod_labels
+
+    def targetable_pod_labels(self, pod: Pod) -> List[str]:
+        """Return label keys on pod that do not match any disabled pod in this namespace."""
+        return [
+            label
+            for label, value in pod.labels.items()
+            if self.can_target_pod_label(label, value)
+        ]
 
 
 class Node(BaseModel):
@@ -117,6 +131,12 @@ class ClusterComponents(BaseModel):
                 for p in ns.pods
                 for c in p.containers
                 if c.disabled or p.disabled
+                for label, value in p.labels.items()
+            }
+            active_ns._disabled_pod_labels = ns._disabled_pod_labels | {
+                (label, value)
+                for p in ns.pods
+                if p.disabled
                 for label, value in p.labels.items()
             }
             active_namespaces.append(active_ns)

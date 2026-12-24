@@ -20,14 +20,16 @@ def _pod_label_targets(
     """Return distinct (namespace, label key, label value) pod selectors.
 
     These scenarios serialize selectors, not pod names, so replicas sharing a
-    selector contribute one target. Container scenarios only use selectors
-    that can target at least one container.
+    selector contribute one target. Pod-level scenarios skip selectors shared
+    with disabled pods; container scenarios use their container-specific check.
     """
     return {
-        (namespace.name, key, value)
+        (namespace.name, key, pod.labels[key])
         for namespace in components.namespaces
         for pod in namespace.pods
-        for key, value in pod.labels.items()
+        for key in (
+            pod.labels if require_containers else namespace.targetable_pod_labels(pod)
+        )
         if not require_containers
         or any(namespace.can_target_container(pod, key, c.name) for c in pod.containers)
     }

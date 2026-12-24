@@ -260,3 +260,98 @@ class TestActiveComponentsContainers:
             "cart",
             "istio-proxy",
         ]
+
+
+class TestComponentStatus:
+    """``status`` is read from the cluster; ``disabled`` is the user's choice."""
+
+    def test_status_defaults_to_true(self):
+        """Configs written before the field existed keep working"""
+        assert Node(name="n").status is True
+        assert Pod(name="p").status is True
+        assert Container(name="c").status is True
+
+    def test_active_components_drop_components_that_are_down(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(
+                            name="up",
+                            containers=[
+                                Container(name="main"),
+                                Container(name="sidecar", status=False),
+                            ],
+                        ),
+                        Pod(name="pending", status=False),
+                    ],
+                )
+            ],
+            nodes=[Node(name="ready"), Node(name="down", status=False)],
+        )
+
+        active = cluster.get_active_components()
+
+        assert [n.name for n in active.nodes] == ["ready"]
+        assert [p.name for p in active.namespaces[0].pods] == ["up"]
+        assert [c.name for c in active.namespaces[0].pods[0].containers] == ["main"]
+        # The stored components keep everything, so a component that
+        # recovers can be used again
+        assert [n.name for n in cluster.nodes] == ["ready", "down"]
+        assert len(cluster.namespaces[0].pods) == 2
+        assert len(cluster.namespaces[0].pods[0].containers) == 2
+
+    def test_disabled_wins_whatever_the_status(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="up-but-disabled", disabled=True),
+                        Pod(name="down-and-disabled", disabled=True, status=False),
+                    ],
+                )
+            ],
+            nodes=[
+                Node(name="up-but-disabled", disabled=True),
+                Node(name="down-and-disabled", disabled=True, status=False),
+            ],
+        )
+
+        active = cluster.get_active_components()
+
+        assert active.nodes == []
+        assert active.namespaces[0].pods == []
+
+    def test_pod_whose_containers_are_all_down_stays_for_pod_scenarios(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(name="p", containers=[Container(name="c", status=False)])
+                    ],
+                )
+            ]
+        )
+
+        pod = cluster.get_active_components().namespaces[0].pods[0]
+
+        assert pod.containers == []
+
+    def test_has_disabled_nodes_counts_nodes_that_are_down(self):
+        assert not ClusterComponents(nodes=[Node(name="a")]).has_disabled_nodes
+        down = ClusterComponents(nodes=[Node(name="a"), Node(name="b", status=False)])
+        assert down.has_disabled_nodes
+        # The flag survives the filtering that scenarios receive
+        assert down.get_active_components().has_disabled_nodes
+
+    def test_saved_config_only_shows_status_when_false(self):
+        cluster = ClusterComponents(
+            nodes=[Node(name="up"), Node(name="down", status=False)]
+        )
+
+        dumped = cluster.model_dump(mode="json", exclude_defaults=True)
+
+        assert dumped["nodes"] == [{"name": "up"}, {"name": "down", "status": False}]

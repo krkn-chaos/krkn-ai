@@ -4,6 +4,7 @@ from unittest.mock import patch
 import pytest
 
 from krkn_ai.cluster import select_nodes
+from krkn_ai.cluster.node_selector import node_label_choices
 from krkn_ai.models.cluster_components import ClusterComponents, Node
 
 CONTROL_PLANE_TAINT = "node-role.kubernetes.io/control-plane:NoSchedule"
@@ -59,3 +60,44 @@ class TestSelectNodesTaints:
 
         assert result.node_selector == "kubernetes.io/hostname=control-plane"
         assert json.loads(result.taints_json) == [CONTROL_PLANE_TAINT]
+
+
+class TestNodesThatAreDown:
+    """krkn matches a label selector against every node in the cluster, so a
+    label shared with a node that is down could still reach it."""
+
+    def test_node_that_is_down_makes_selection_hostname_only(self, nodes):
+        nodes[2].status = False  # worker-2 is not Ready
+        components = ClusterComponents(nodes=nodes).get_active_components()
+
+        for _ in range(30):
+            result = select_nodes(components)
+            assert result.node_selector.startswith("kubernetes.io/hostname=")
+            assert result.node_selector != "kubernetes.io/hostname=worker-2"
+            assert result.number_of_nodes == 1
+
+    def test_node_label_choices_use_every_label_when_all_nodes_are_up(self, nodes):
+        choices = node_label_choices(ClusterComponents(nodes=nodes))
+
+        assert "kubernetes.io/os=linux" in choices
+        assert "kubernetes.io/hostname=worker-1" in choices
+
+    def test_node_label_choices_are_hostnames_only_when_a_node_is_down(self, nodes):
+        nodes[2].status = False
+        components = ClusterComponents(nodes=nodes).get_active_components()
+
+        assert node_label_choices(components) == {
+            "kubernetes.io/hostname=control-plane",
+            "kubernetes.io/hostname=worker-1",
+        }
+
+    def test_node_label_choices_skip_a_node_without_a_hostname_label(self, nodes):
+        """A node with no hostname label has no selector krkn can resolve, so it
+        is not offered, rather than building one from the node name."""
+        nodes[2].status = False
+        del nodes[1].labels["kubernetes.io/hostname"]
+        components = ClusterComponents(nodes=nodes).get_active_components()
+
+        assert node_label_choices(components) == {
+            "kubernetes.io/hostname=control-plane",
+        }

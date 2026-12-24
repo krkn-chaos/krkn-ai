@@ -8,7 +8,12 @@ from typing import Union, List, Dict
 from pydantic import ValidationError
 
 from krkn_ai.models.config import ConfigFile, FitnessFunction, ParameterValue
-from krkn_ai.models.cluster_components import ClusterComponents
+from krkn_ai.models.cluster_components import (
+    ClusterComponents,
+    Container,
+    Node,
+    Pod,
+)
 from krkn_ai.templates.generator import create_krkn_ai_template
 from krkn_ai.utils.logger import get_logger
 
@@ -163,12 +168,60 @@ def save_data_to_file(data: Union[Dict, List], file_path: str):
 
 
 def _union_by_name(existing: list, discovered: list) -> list:
-    """Union two lists by name, keep existing items."""
+    """Union two lists by name, keep existing items.
+
+    The user's edits (such as ``disabled``) stay as they are. ``status`` is read
+    from the cluster, not edited, so an existing node, pod or container takes
+    the status that was just discovered. Otherwise a ``status: false`` written
+    by an earlier discovery would stay after the component recovered.
+    """
     by_name = {item.name: item for item in existing}
+    found = {item.name for item in discovered}
+    for name in [n for n, item in by_name.items() if n not in found]:
+        if _is_stale_down(by_name[name]):
+            del by_name[name]
     for item in discovered:
-        if item.name not in by_name:
+        current = by_name.get(item.name)
+        if current is None:
             by_name[item.name] = item
+        elif isinstance(current, (Node, Pod)):
+            recovered = isinstance(current, Node) and item.status and not current.status
+            current.status = item.status
+            if recovered:
+                # A node discovered while down was saved with no interfaces and
+                # no free cpu or memory, because none are read from a node that
+                # is down. Take the fresh values now that it is up.
+                current.interfaces = item.interfaces
+                current.free_cpu = item.free_cpu
+                current.free_mem = item.free_mem
+            if isinstance(current, Pod):
+                fresh = {c.name: c.status for c in item.containers}
+                current.containers = [
+                    c
+                    for c in current.containers
+                    if c.name in fresh or not _is_stale_down(c)
+                ]
+                for container in current.containers:
+                    container.status = fresh.get(container.name, container.status)
     return list(by_name.values())
+
+
+def _is_stale_down(item) -> bool:
+    """Whether a saved item that discovery no longer returns should be dropped.
+
+    An item that was down when it was saved and is now gone, for example a pod
+    replaced by a rollout or a node replaced by a new one, would otherwise keep
+    its ``status: false`` for good. Its labels are shared with the healthy items
+    that replaced it, so it would keep those labels out of every run. Items the
+    user edited with ``disabled`` are kept.
+    """
+    if isinstance(item, Pod):
+        if item.disabled or any(c.disabled for c in item.containers):
+            return False
+        return not item.status or any(not c.status for c in item.containers)
+    if isinstance(item, (Node, Container)):
+        return not item.disabled and not item.status
+    return False
 
 
 def merge_components(

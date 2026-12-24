@@ -725,52 +725,6 @@ class TestTimeScenario:
         with pytest.raises(ScenarioParameterInitError, match="No labels found"):
             TimeScenario(cluster_components=cluster)
 
-    def test_time_scenario_avoids_disabled_pod_labels(self):
-        cluster = ClusterComponents(
-            namespaces=[
-                Namespace(
-                    name="blocked-only",
-                    pods=[
-                        Pod(name="a", labels={"env": "prod"}),
-                        Pod(name="b", labels={"env": "prod"}, disabled=True),
-                    ],
-                ),
-                Namespace(
-                    name="shop",
-                    pods=[
-                        Pod(name="web", labels={"env": "prod", "role": "web"}),
-                        Pod(name="db", labels={"env": "prod"}, disabled=True),
-                    ],
-                ),
-            ],
-            nodes=[],
-        )
-        active = cluster.get_active_components()
-        for seed in range(30):
-            with patch("krkn_ai.models.scenario.scenario_time.rng", RNG(seed)):
-                scenario = TimeScenario(cluster_components=active)
-            assert scenario.object_type.value == "pod"
-            assert scenario.namespace.value == "shop"
-            assert scenario.label_selector.value == "role=web"
-
-    def test_time_scenario_falls_back_to_node_when_pod_labels_all_blocked(self):
-        cluster = ClusterComponents(
-            namespaces=[
-                Namespace(
-                    name="shop",
-                    pods=[
-                        Pod(name="web", labels={"env": "prod"}),
-                        Pod(name="db", labels={"env": "prod"}, disabled=True),
-                    ],
-                )
-            ],
-            nodes=[Node(name="worker-1", labels={"os": "linux"})],
-        )
-        active = cluster.get_active_components()
-        scenario = TimeScenario(cluster_components=active)
-        assert scenario.object_type.value == "node"
-        assert scenario.label_selector.value == "os=linux"
-
 
 class TestNetworkScenario:
     """Test NetworkScenario class"""

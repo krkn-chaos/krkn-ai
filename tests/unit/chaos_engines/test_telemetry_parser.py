@@ -404,3 +404,85 @@ def test_bool_exit_status_does_not_trigger_recovery_failure():
     result = extract_telemetry_from_log(log, 0)
     assert result.exit_status == 0
     assert result.recovery_failed is False
+
+
+def test_boolean_invalid_fields_emit_single_warning(caplog):
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [{"exit_status": True}],
+                "overall_resiliency_report": {"resiliency_score": False},
+            }
+        }
+    )
+    with caplog.at_level("WARNING", logger="krkn_ai.chaos_engines.telemetry_parser"):
+        result = extract_telemetry_from_log(log, 1)
+
+    assert result.exit_status == 1
+    assert result.resiliency_score is None
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert any("Invalid exit_status True" in w for w in warnings)
+    assert any(
+        "non-numeric or non-finite resiliency_score: False" in w for w in warnings
+    )
+
+
+def test_large_invalid_values_are_truncated_in_warnings(caplog):
+    huge = "x" * 5000
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [{"exit_status": huge}],
+                "overall_resiliency_report": {"resiliency_score": huge},
+            }
+        }
+    )
+    with caplog.at_level("WARNING", logger="krkn_ai.chaos_engines.telemetry_parser"):
+        result = extract_telemetry_from_log(log, 1)
+
+    assert result.exit_status == 1
+    assert result.resiliency_score is None
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert all(len(w) < 200 and "..." in w for w in warnings)
+
+
+def test_boolean_invalid_fields_emit_single_warning(caplog):
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [{"exit_status": True}],
+                "overall_resiliency_report": {"resiliency_score": False},
+            }
+        }
+    )
+    with caplog.at_level("WARNING", logger="krkn_ai.chaos_engines.telemetry_parser"):
+        result = extract_telemetry_from_log(log, 1)
+
+    assert result.exit_status == 1
+    assert result.resiliency_score is None
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert any("Invalid exit_status True" in w for w in warnings)
+    assert any("non-numeric or non-finite resiliency_score: False" in w for w in warnings)
+
+
+def test_large_invalid_values_are_truncated_in_warnings(caplog):
+    huge = "x" * 5000
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [{"exit_status": huge}],
+                "overall_resiliency_report": {"resiliency_score": huge},
+            }
+        }
+    )
+    with caplog.at_level("WARNING", logger="krkn_ai.chaos_engines.telemetry_parser"):
+        result = extract_telemetry_from_log(log, 1)
+
+    assert result.exit_status == 1
+    assert result.resiliency_score is None
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert all(len(w) < 200 and "..." in w for w in warnings)

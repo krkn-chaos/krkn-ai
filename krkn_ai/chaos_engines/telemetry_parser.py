@@ -37,46 +37,59 @@ class TelemetryResult:
     recovery_failed: bool = False
 
 
-def _parse_exit_status(raw: Any, default_returncode: int) -> int:
+_MAX_LOG_VALUE_LEN = 100
+
+
+def _format_invalid_value(raw: Any, max_len: int = _MAX_LOG_VALUE_LEN) -> str:
+    """Return a bounded repr of an invalid telemetry value for safe logging."""
+    if isinstance(raw, str) and len(raw) > max_len:
+        return f"{repr(raw[:max_len])}..."
+    preview = repr(raw)
+    if len(preview) > max_len:
+        return f"{preview[:max_len]}..."
+    return preview
+
+
+def _parse_exit_status(
+    raw: Any, default_returncode: int, *, log_invalid: bool = True
+) -> int:
     """Coerce telemetry exit_status to int, falling back to default_returncode."""
-    if raw is None or isinstance(raw, bool):
+    if raw is None:
         return default_returncode
-    if isinstance(raw, int):
-        return raw
-    if isinstance(raw, float):
-        if math.isfinite(raw) and raw.is_integer():
+    if not isinstance(raw, bool):
+        if isinstance(raw, int):
+            return raw
+        if isinstance(raw, float) and math.isfinite(raw) and raw.is_integer():
             return int(raw)
+        if isinstance(raw, str):
+            try:
+                return int(raw.strip())
+            except ValueError:
+                pass
+    if log_invalid:
         logger.warning(
-            "Invalid float exit_status %r in telemetry, using default %d",
-            raw,
+            "Invalid exit_status %s in telemetry, using default %d",
+            _format_invalid_value(raw),
             default_returncode,
         )
-        return default_returncode
-    if isinstance(raw, str):
-        try:
-            return int(raw.strip())
-        except ValueError:
-            pass
-    logger.warning(
-        "Invalid exit_status %r in telemetry, using default %d",
-        raw,
-        default_returncode,
-    )
     return default_returncode
 
 
 def _parse_resiliency_score(raw: Any) -> Optional[float]:
     """Coerce resiliency_score to a finite float, or None if absent/invalid."""
-    if raw is None or isinstance(raw, bool):
+    if raw is None:
         return None
-    if isinstance(raw, (int, float, str)):
+    if not isinstance(raw, bool) and isinstance(raw, (int, float, str)):
         try:
             score = float(raw)
         except (ValueError, TypeError):
             score = math.nan
         if math.isfinite(score):
             return score
-    logger.warning("Ignoring non-numeric or non-finite resiliency_score: %r", raw)
+    logger.warning(
+        "Ignoring non-numeric or non-finite resiliency_score: %s",
+        _format_invalid_value(raw),
+    )
     return None
 
 
@@ -178,7 +191,10 @@ def _try_json_extraction(
 
 
 def _has_recovery_failure(scenario: dict, telemetry: dict) -> bool:
-    if _parse_exit_status(scenario.get("exit_status"), -1) not in (1, 2):
+    if _parse_exit_status(scenario.get("exit_status"), -1, log_invalid=False) not in (
+        1,
+        2,
+    ):
         return False
     errors = telemetry.get("error_logs", [])
     if not isinstance(errors, list) or errors:

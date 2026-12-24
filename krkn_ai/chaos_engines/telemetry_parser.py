@@ -11,9 +11,10 @@ Fallback chain:
 """
 
 import json
+import math
 import re
 from dataclasses import dataclass
-from typing import Optional
+from typing import Any, Optional
 
 from krkn_ai.utils.logger import get_logger
 
@@ -34,6 +35,49 @@ class TelemetryResult:
     run_uuid: Optional[str] = None
     resiliency_score: Optional[float] = None
     recovery_failed: bool = False
+
+
+def _parse_exit_status(raw: Any, default_returncode: int) -> int:
+    """Coerce telemetry exit_status to int, falling back to default_returncode."""
+    if raw is None or isinstance(raw, bool):
+        return default_returncode
+    if isinstance(raw, int):
+        return raw
+    if isinstance(raw, float):
+        if math.isfinite(raw) and raw.is_integer():
+            return int(raw)
+        logger.warning(
+            "Invalid float exit_status %r in telemetry, using default %d",
+            raw,
+            default_returncode,
+        )
+        return default_returncode
+    if isinstance(raw, str):
+        try:
+            return int(raw.strip())
+        except ValueError:
+            pass
+    logger.warning(
+        "Invalid exit_status %r in telemetry, using default %d",
+        raw,
+        default_returncode,
+    )
+    return default_returncode
+
+
+def _parse_resiliency_score(raw: Any) -> Optional[float]:
+    """Coerce resiliency_score to a finite float, or None if absent/invalid."""
+    if raw is None or isinstance(raw, bool):
+        return None
+    if isinstance(raw, (int, float, str)):
+        try:
+            score = float(raw)
+        except (ValueError, TypeError):
+            score = math.nan
+        if math.isfinite(score):
+            return score
+    logger.warning("Ignoring non-numeric or non-finite resiliency_score: %r", raw)
+    return None
 
 
 def strip_ansi(text: str) -> str:
@@ -112,15 +156,13 @@ def _try_json_extraction(
         if not isinstance(first, dict):
             continue
 
-        exit_status = first.get("exit_status", default_returncode)
+        exit_status = _parse_exit_status(first.get("exit_status"), default_returncode)
         run_uuid = telemetry.get("run_uuid", None)
 
         resiliency_score = None
         report = telemetry.get("overall_resiliency_report")
         if isinstance(report, dict):
-            raw = report.get("resiliency_score")
-            if raw is not None:
-                resiliency_score = float(raw)
+            resiliency_score = _parse_resiliency_score(report.get("resiliency_score"))
 
         logger.debug("Extracted exit_status: %s (json)", exit_status)
         logger.debug("Extracted run_uuid: %s (json)", run_uuid)
@@ -136,7 +178,7 @@ def _try_json_extraction(
 
 
 def _has_recovery_failure(scenario: dict, telemetry: dict) -> bool:
-    if scenario.get("exit_status") not in (1, 2):
+    if _parse_exit_status(scenario.get("exit_status"), -1) not in (1, 2):
         return False
     errors = telemetry.get("error_logs", [])
     if not isinstance(errors, list) or errors:
@@ -174,7 +216,9 @@ def _try_regex_extraction(text: str) -> Optional[TelemetryResult]:
     run_uuid = uuid_match.group(1) if uuid_match else None
 
     resiliency_match = _RESILIENCY_SCORE_RE.search(clean_text)
-    resiliency_score = float(resiliency_match.group(1)) if resiliency_match else None
+    resiliency_score = (
+        _parse_resiliency_score(resiliency_match.group(1)) if resiliency_match else None
+    )
 
     logger.debug("Extracted exit_status: %s (regex)", exit_status)
     logger.debug("Extracted run_uuid: %s (regex)", run_uuid)

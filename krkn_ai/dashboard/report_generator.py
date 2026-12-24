@@ -529,7 +529,11 @@ def generate_html_report(
         if "generation_id" in non_bl.columns and not non_bl.empty
         else None
     )
-    gens = int(max_gen + 1) if pd.notna(max_gen) else 0
+    gens = (
+        int(max_gen) + 1
+        if max_gen is not None and pd.notna(max_gen) and math.isfinite(float(max_gen))
+        else 0
+    )
     n_sc = len(non_bl)
     max_fit = (
         non_bl["fitness_score"].max()

@@ -330,3 +330,159 @@ def test_error_in_another_snapshot_prevents_recovery_classification():
         }
     )
     assert extract_telemetry_from_log(log, 1).recovery_failed is False
+
+
+@pytest.mark.parametrize(
+    "raw_exit, default_rc, expected",
+    [
+        (None, 1, 1),
+        (None, 0, 0),
+        (True, 1, 1),
+        (False, 2, 2),
+        (1.5, 1, 1),
+        ("invalid", 1, 1),
+        ({}, 1, 1),
+        ("2", 1, 2),
+        (2.0, 1, 2),
+        (0, 1, 0),
+    ],
+)
+def test_json_handles_null_and_invalid_exit_status(raw_exit, default_rc, expected):
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "run_uuid": "run-edge",
+                "scenarios": [{"exit_status": raw_exit}],
+            }
+        }
+    )
+    result = extract_telemetry_from_log(log, default_rc)
+    assert type(result.exit_status) is int
+    assert result.exit_status == expected
+
+
+@pytest.mark.parametrize(
+    "raw_score",
+    ["N/A", "", True, False, "nan", "inf", "-inf", {}, []],
+)
+def test_json_ignores_non_numeric_or_non_finite_resiliency_score(raw_score):
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "run_uuid": "run-score",
+                "scenarios": [{"exit_status": 0}],
+                "overall_resiliency_report": {"resiliency_score": raw_score},
+            }
+        }
+    )
+    result = extract_telemetry_from_log(log, -1)
+    assert result.exit_status == 0
+    assert result.resiliency_score is None
+
+
+def test_regex_overflow_resiliency_score_returns_none():
+    huge = "9" * 400
+    log = f'Chaos data: "exit_status": 0, "resiliency_score": {huge}'
+    result = extract_telemetry_from_log(log, -1)
+    assert result.exit_status == 0
+    assert result.resiliency_score is None
+
+
+def test_bool_exit_status_does_not_trigger_recovery_failure():
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [
+                    {
+                        "exit_status": True,
+                        "affected_pods": {"unrecovered": [{"pod_name": "shipping"}]},
+                    }
+                ]
+            }
+        }
+    )
+    result = extract_telemetry_from_log(log, 0)
+    assert result.exit_status == 0
+    assert result.recovery_failed is False
+
+
+def test_boolean_invalid_fields_emit_single_warning(caplog):
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [{"exit_status": True}],
+                "overall_resiliency_report": {"resiliency_score": False},
+            }
+        }
+    )
+    with caplog.at_level("WARNING", logger="krkn_ai.chaos_engines.telemetry_parser"):
+        result = extract_telemetry_from_log(log, 1)
+
+    assert result.exit_status == 1
+    assert result.resiliency_score is None
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert any("Invalid exit_status True" in w for w in warnings)
+    assert any(
+        "non-numeric or non-finite resiliency_score: False" in w for w in warnings
+    )
+
+
+def test_large_invalid_values_are_truncated_in_warnings(caplog):
+    huge = "x" * 5000
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [{"exit_status": huge}],
+                "overall_resiliency_report": {"resiliency_score": huge},
+            }
+        }
+    )
+    with caplog.at_level("WARNING", logger="krkn_ai.chaos_engines.telemetry_parser"):
+        result = extract_telemetry_from_log(log, 1)
+
+    assert result.exit_status == 1
+    assert result.resiliency_score is None
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert all(len(w) < 200 and "..." in w for w in warnings)
+
+
+def test_boolean_invalid_fields_emit_single_warning(caplog):
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [{"exit_status": True}],
+                "overall_resiliency_report": {"resiliency_score": False},
+            }
+        }
+    )
+    with caplog.at_level("WARNING", logger="krkn_ai.chaos_engines.telemetry_parser"):
+        result = extract_telemetry_from_log(log, 1)
+
+    assert result.exit_status == 1
+    assert result.resiliency_score is None
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert any("Invalid exit_status True" in w for w in warnings)
+    assert any("non-numeric or non-finite resiliency_score: False" in w for w in warnings)
+
+
+def test_large_invalid_values_are_truncated_in_warnings(caplog):
+    huge = "x" * 5000
+    log = "Chaos data:\n" + json.dumps(
+        {
+            "telemetry": {
+                "scenarios": [{"exit_status": huge}],
+                "overall_resiliency_report": {"resiliency_score": huge},
+            }
+        }
+    )
+    with caplog.at_level("WARNING", logger="krkn_ai.chaos_engines.telemetry_parser"):
+        result = extract_telemetry_from_log(log, 1)
+
+    assert result.exit_status == 1
+    assert result.resiliency_score is None
+    warnings = [r.message for r in caplog.records if r.levelname == "WARNING"]
+    assert len(warnings) == 2
+    assert all(len(w) < 200 and "..." in w for w in warnings)

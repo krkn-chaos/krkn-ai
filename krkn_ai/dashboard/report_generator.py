@@ -448,6 +448,14 @@ def _full_page(body: str, ts: str) -> str:
 
 
 # Public API
+def _norm_scenario_id(val) -> str:
+    """Normalize numeric-like scenario IDs consistently (e.g. '1.0', 1 -> '1')."""
+    try:
+        return str(int(float(val)))
+    except (ValueError, TypeError, OverflowError):
+        return str(val)
+
+
 def generate_html_report(
     df_results: pd.DataFrame,
     df_health: Optional[pd.DataFrame] = None,
@@ -488,41 +496,64 @@ def generate_html_report(
     if df_details is not None and not df_details.empty:
         df_det = df_details.copy()
         df_det["scenario_id"] = df_det["scenario_id"].astype(str)
-        if filtered_scenario_ids:
-            str_ids = [str(x) for x in filtered_scenario_ids] + ["baseline"]
-            df_det = df_det[df_det["scenario_id"].isin(str_ids)]
+        if filtered_scenario_ids is not None:
+            str_ids = {_norm_scenario_id(x) for x in filtered_scenario_ids} | {
+                "baseline"
+            }
+            df_det = df_det[
+                df_det["scenario_id"].apply(_norm_scenario_id).isin(str_ids)
+            ]
         if global_services:
             df_det = df_det[df_det["service"].isin(global_services)]
 
-    # Summary metrics
-    non_bl = (
-        src[src["scenario_id"].astype(str) != "baseline"]
-        if src is not None and not src.empty
-        else pd.DataFrame()
-    )
-    gens = (
-        int(non_bl["generation_id"].max() + 1)
+    # Summary metrics & non-baseline charts use valid filtered df_results so
+    # failed/filtered-out rows in df_results_all do not leak into summary cards or charts.
+    if df_results is not None and not df_results.empty:
+        if "scenario_id" in df_results.columns:
+            non_bl = df_results[
+                df_results["scenario_id"].apply(_norm_scenario_id) != "baseline"
+            ]
+        else:
+            non_bl = df_results
+    else:
+        non_bl = pd.DataFrame()
+
+    max_gen = (
+        non_bl["generation_id"].max()
         if "generation_id" in non_bl.columns and not non_bl.empty
-        else 0
+        else None
     )
+    gens = int(max_gen + 1) if pd.notna(max_gen) else 0
     n_sc = len(non_bl)
-    best_fit = (
-        f"{non_bl['fitness_score'].max():.1f}%"
+    max_fit = (
+        non_bl["fitness_score"].max()
         if "fitness_score" in non_bl.columns and not non_bl.empty
-        else "—"
+        else None
     )
-    avg_fit = (
-        f"{non_bl['fitness_score'].mean():.1f}%"
+    best_fit = f"{max_fit:.1f}%" if pd.notna(max_fit) else "—"
+    mean_fit = (
+        non_bl["fitness_score"].mean()
         if "fitness_score" in non_bl.columns and not non_bl.empty
-        else "—"
+        else None
     )
+    avg_fit = f"{mean_fit:.1f}%" if pd.notna(mean_fit) else "—"
     svc_filter = ", ".join(global_services) if global_services else "All"
     n_failed = len(df_failed) if df_failed is not None else 0
 
-    # Run anomaly detectors
+    # Run anomaly detectors on full population (needed for baseline & valid stats),
+    # then post-filter to active scenario IDs to match the live dashboard.
     all_anomalies = _run_detectors(
         src, df_health, df_det, global_services, anomaly_mode
     )
+    if (
+        not all_anomalies.empty
+        and filtered_scenario_ids is not None
+        and "scenario_id" in all_anomalies.columns
+    ):
+        normed_filter = {_norm_scenario_id(x) for x in filtered_scenario_ids}
+        all_anomalies = all_anomalies[
+            all_anomalies["scenario_id"].apply(_norm_scenario_id).isin(normed_filter)
+        ]
     n_anom = len(all_anomalies)
     n_high = (
         int((all_anomalies["severity"] == "High").sum())

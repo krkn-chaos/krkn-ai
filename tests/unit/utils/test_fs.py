@@ -607,6 +607,61 @@ class TestSaveDiscovery:
             4,
         )
 
+    def test_merge_drops_items_that_were_down_and_are_gone(self):
+        """A pod or node saved while down and since replaced is dropped, so its
+        status: false no longer keeps the shared labels out. Items that were up
+        or that the user disabled are kept."""
+        existing = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(
+                            name="cart-old",
+                            labels={"app": "cart"},
+                            containers=[
+                                Container(name="app", status=False),
+                                Container(name="proxy"),
+                            ],
+                        ),
+                        Pod(name="redis-old", status=False, disabled=True),
+                        Pod(name="db-old"),
+                        Pod(
+                            name="web",
+                            containers=[
+                                Container(name="old-sidecar", status=False),
+                                Container(name="main"),
+                            ],
+                        ),
+                    ],
+                )
+            ],
+            nodes=[Node(name="n1"), Node(name="n2", status=False)],
+        )
+        discovered = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="shop",
+                    pods=[
+                        Pod(
+                            name="cart-new",
+                            labels={"app": "cart"},
+                            containers=[Container(name="app"), Container(name="proxy")],
+                        ),
+                        Pod(name="web", containers=[Container(name="main")]),
+                    ],
+                )
+            ],
+            nodes=[Node(name="n1"), Node(name="n3")],
+        )
+
+        merged = merge_components(existing, discovered)
+
+        pods = {p.name: p for p in merged.namespaces[0].pods}
+        assert sorted(pods) == ["cart-new", "db-old", "redis-old", "web"]
+        assert [c.name for c in pods["web"].containers] == ["main"]
+        assert [n.name for n in merged.nodes] == ["n1", "n3"]
+
     def test_merge_preserves_component_edits_and_adds_new(self, tmp_path):
         """Preserves per-component edits and adds new components on merge."""
         path = str(tmp_path / "krkn-ai.yaml")

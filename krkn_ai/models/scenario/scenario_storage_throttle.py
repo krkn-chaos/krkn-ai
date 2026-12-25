@@ -96,7 +96,7 @@ class StorageThrottleScenario(Scenario):
         else:
             namespace, pod = rng.choice(namespace_pod_tuple)
             self.namespace.value = namespace.name
-            self.pod_name.set_pod(namespace.name, pod)
+            self.pod_name.set_pod(namespace.name, pod, namespace.disabled_pods)
             self.pvc_name.value = ""
 
         self.throttle_type.mutate()

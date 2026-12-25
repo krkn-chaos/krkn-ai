@@ -2,7 +2,7 @@
 Kubernetes resource utilities: PVC usage lookups and pod name resolution.
 """
 
-from typing import Optional, Dict, Tuple
+from typing import Collection, Optional, Dict, Tuple
 import time
 from krkn_lib.k8s.krkn_kubernetes import KrknKubernetes
 from krkn_lib.telemetry.k8s import KrknTelemetryKubernetes
@@ -39,6 +39,7 @@ def resolve_pod_name(
     owner_kind: Optional[str] = None,
     owner_name: Optional[str] = None,
     kubeconfig: Optional[str] = None,
+    disabled_pods: Collection[str] = (),
 ) -> str:
     """
     Resolve a potentially stale pod name to the current running pod name
@@ -46,7 +47,8 @@ def resolve_pod_name(
 
     Pods managed by controllers (Deployments, StatefulSets, etc.) get new
     names when recreated after chaos scenarios. This uses the owner reference
-    stored during discovery to find the current running pod.
+    stored during discovery to find the current running pod. A stored pod that
+    is still running is kept: its siblings share the same owner.
 
     Falls back to the stored pod name if no kubeconfig is available (unit
     tests), the pod has no owner reference (bare pod), or resolution fails.
@@ -57,6 +59,7 @@ def resolve_pod_name(
         owner_kind: Controller kind (e.g. "ReplicaSet", "StatefulSet")
         owner_name: Controller name (e.g. "cart-655b74fb49")
         kubeconfig: Optional explicit kubeconfig path
+        disabled_pods: Names of pods that must not be used as a replacement
 
     Returns:
         Current pod name, or the stored name as fallback
@@ -78,22 +81,35 @@ def resolve_pod_name(
             field_selector="status.phase=Running",
         ).items
 
-        for live_pod in live_pods:
-            if not live_pod.metadata.owner_references:
+        owned_pods = [
+            live_pod.metadata
+            for live_pod in live_pods
+            if live_pod.metadata.owner_references
+            and live_pod.metadata.owner_references[0].kind == owner_kind
+            and live_pod.metadata.owner_references[0].name == owner_name
+        ]
+
+        # A pod being deleted still reports phase Running, so it does not count.
+        if any(
+            owned.name == pod_name and owned.deletion_timestamp is None
+            for owned in owned_pods
+        ):
+            return pod_name
+
+        for owned in owned_pods:
+            if owned.name == pod_name or owned.name in disabled_pods:
                 continue
-            ref = live_pod.metadata.owner_references[0]
-            if ref.kind == owner_kind and ref.name == owner_name:
-                logger.debug(
-                    "Resolved pod %s -> %s (owner: %s/%s)",
-                    pod_name,
-                    live_pod.metadata.name,
-                    owner_kind,
-                    owner_name,
-                )
-                return live_pod.metadata.name
+            logger.debug(
+                "Resolved pod %s -> %s (owner: %s/%s)",
+                pod_name,
+                owned.name,
+                owner_kind,
+                owner_name,
+            )
+            return owned.name
 
         logger.debug(
-            "No running pod found for owner %s/%s in %s, using stored name %s",
+            "No replacement pod found for owner %s/%s in %s, using stored name %s",
             owner_kind,
             owner_name,
             namespace,

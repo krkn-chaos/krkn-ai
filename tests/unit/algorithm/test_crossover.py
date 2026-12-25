@@ -310,16 +310,18 @@ class TestCrossover:
                     name=f"old-{ns}",
                     owner=OwnerReference(kind="ReplicaSet", name=f"owner-{ns}"),
                 ),
+                {f"disabled-{ns}"},
             )
         genetic_algorithm.algo_config.crossover_rate = 1.0
         children = genetic_algorithm.crossover(
             copy.deepcopy(parents[0]), copy.deepcopy(parents[1])
         )
 
-        def resolve(namespace, old_name, kind, owner):
+        def resolve(namespace, old_name, kind, owner, disabled_pods):
             assert kind == "ReplicaSet"
             assert old_name == f"old-{namespace}"
             assert owner == f"owner-{namespace}"
+            assert disabled_pods == {f"disabled-{namespace}"}
             return f"replacement-{namespace}"
 
         with patch("krkn_ai.cluster.resolve_pod_name", side_effect=resolve):

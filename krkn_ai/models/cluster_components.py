@@ -54,6 +54,12 @@ class Namespace(BaseModel):
     disabled: bool = False
     # (label, value, container) of the containers dropped by get_active_components
     _disabled_containers: Set[Tuple[str, str, str]] = PrivateAttr(default_factory=set)
+    # names of the pods dropped by get_active_components
+    _disabled_pods: Set[str] = PrivateAttr(default_factory=set)
+
+    @property
+    def disabled_pods(self) -> Set[str]:
+        return self._disabled_pods | {p.name for p in self.pods if p.disabled}
 
     def can_target_container(self, pod: Pod, label: str, container: str) -> bool:
         """Whether no pod sharing this label has the container disabled. Krkn
@@ -119,6 +125,7 @@ class ClusterComponents(BaseModel):
                 if c.disabled or p.disabled
                 for label, value in p.labels.items()
             }
+            active_ns._disabled_pods = ns.disabled_pods
             active_namespaces.append(active_ns)
 
         active_nodes = [n for n in self.nodes if not n.disabled]

@@ -1,5 +1,5 @@
 import math
-from typing import Optional
+from typing import Collection, FrozenSet, Optional
 from pydantic import BaseModel, Field, PrivateAttr
 from krkn_ai.utils import units
 from krkn_ai.utils.rng import rng
@@ -360,11 +360,13 @@ class PodNameParameter(BaseParameter):
     _namespace: str = PrivateAttr(default="")
     _owner_kind: Optional[str] = PrivateAttr(default=None)
     _owner_name: Optional[str] = PrivateAttr(default=None)
+    _disabled_pods: FrozenSet[str] = PrivateAttr(default=frozenset())
 
-    def set_pod(self, namespace, pod):
+    def set_pod(self, namespace, pod, disabled_pods: Collection[str] = ()):
         """Store pod identity for lazy resolution at execution time."""
         self.value = pod.name
         self._namespace = namespace
+        self._disabled_pods = frozenset(disabled_pods)
         if pod.owner:
             self._owner_kind = pod.owner.kind
             self._owner_name = pod.owner.name
@@ -377,7 +379,11 @@ class PodNameParameter(BaseParameter):
             from krkn_ai.cluster import resolve_pod_name
 
             return resolve_pod_name(
-                self._namespace, self.value, self._owner_kind, self._owner_name
+                self._namespace,
+                self.value,
+                self._owner_kind,
+                self._owner_name,
+                disabled_pods=self._disabled_pods,
             )
         return self.value
 

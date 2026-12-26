@@ -650,7 +650,50 @@ class TestSynFloodScenario:
         cluster = ClusterComponents(namespaces=[namespace], nodes=[])
 
         with pytest.raises(
-            ScenarioParameterInitError, match="No services with ports found"
+            ScenarioParameterInitError, match="No services with TCP ports found"
+        ):
+            SynFloodScenario(cluster_components=cluster)
+
+    def test_syn_flood_scenario_only_targets_tcp_ports(self):
+        """Test that UDP ports and services without a TCP port are never picked"""
+        udp_only = Service(
+            name="statsd", ports=[ServicePort(port=8125, protocol="UDP")]
+        )
+        mixed = Service(
+            name="collector",
+            ports=[
+                ServicePort(port=6831, protocol="UDP"),
+                ServicePort(port=16686, protocol="TCP"),
+            ],
+        )
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(name="udp-ns", services=[udp_only]),
+                Namespace(name="mixed-ns", services=[udp_only, mixed]),
+            ]
+        )
+
+        targets = set()
+        for _ in range(50):
+            scenario = SynFloodScenario(cluster_components=cluster)
+            targets.add(
+                (
+                    scenario.namespace.value,
+                    scenario.target_service.value,
+                    scenario.target_port.value,
+                )
+            )
+        assert targets == {("mixed-ns", "collector", 16686)}
+
+    def test_syn_flood_scenario_raises_error_when_only_udp_ports(self):
+        """Test that SynFloodScenario is not valid for a cluster with only UDP ports"""
+        service = Service(name="statsd", ports=[ServicePort(port=8125, protocol="UDP")])
+        cluster = ClusterComponents(
+            namespaces=[Namespace(name="test-ns", services=[service])]
+        )
+
+        with pytest.raises(
+            ScenarioParameterInitError, match="No services with TCP ports found"
         ):
             SynFloodScenario(cluster_components=cluster)
 

@@ -39,6 +39,10 @@ class Service(BaseModel):
     ports: List[ServicePort] = []
     disabled: bool = False
 
+    @property
+    def tcp_ports(self) -> List[int]:
+        return [p.port for p in self.ports if p.port and p.protocol == "TCP"]
+
 
 class VMI(BaseModel):
     name: str

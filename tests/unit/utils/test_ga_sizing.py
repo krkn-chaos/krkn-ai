@@ -146,6 +146,24 @@ class TestCountTargetSpace:
         assert counters["container_scenarios"](cluster) == 1
         assert counters["pod_scenarios"](cluster) == 2
 
+    def test_syn_flood_targets_skip_services_without_tcp_ports(self):
+        """Mirrors SynFloodScenario: a UDP-only service is not a target."""
+        udp = ServicePort(port=53, protocol="UDP")
+        tcp = ServicePort(port=53, protocol="TCP")
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="ns",
+                    services=[
+                        Service(name="statsd", ports=[udp]),
+                        Service(name="dns", ports=[udp, tcp]),
+                    ],
+                )
+            ]
+        )
+
+        assert ga_sizing.TARGET_SPACE_COUNTERS["syn_flood"](cluster) == 1
+
     def test_deterministic_and_rng_free(self):
         """Counting is pure introspection over cluster_components: it must
         never consume entropy from the shared global RNG, and repeated

@@ -37,8 +37,8 @@ def _all_pods(components: ClusterComponents) -> List[Tuple]:
     return [(ns, p) for ns in components.namespaces for p in ns.pods]
 
 
-def _services_with_ports(components: ClusterComponents) -> List[Tuple]:
-    return [(ns, s) for ns in components.namespaces for s in ns.services if s.ports]
+def _services_with_tcp_ports(components: ClusterComponents) -> List[Tuple]:
+    return [(ns, s) for ns in components.namespaces for s in ns.services if s.tcp_ports]
 
 
 def _vmis(components: ClusterComponents) -> List[Tuple]:
@@ -105,7 +105,7 @@ TARGET_SPACE_COUNTERS: Dict[str, Callable[[ClusterComponents], int]] = {
     "time_scenarios": _time_scenario_target_count,
     "network_scenarios": _network_scenario_target_count,
     "dns_outage": lambda c: len(_all_pods(c)),
-    "syn_flood": lambda c: len(_services_with_ports(c)),
+    "syn_flood": lambda c: len(_services_with_tcp_ports(c)),
     "pvc_scenarios": lambda c: len(_pvc_or_pod_targets(c)),
     "kubevirt_scenarios": lambda c: len(_vmis(c)),
     "storage_throttle": lambda c: len(_pvc_or_pod_targets(c)),

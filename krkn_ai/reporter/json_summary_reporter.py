@@ -9,6 +9,7 @@ from typing import Any, Dict, List, Optional
 
 from krkn_ai.models.app import CommandRunResult
 from krkn_ai.models.config import ConfigFile, GeneticAlgorithmConfig
+from krkn_ai.models.scenario.base import BaseScenario, CompositeScenario
 from krkn_ai.utils.logger import get_logger
 from krkn_ai.constants import STATUS_CANCELLED, STATUS_COMPLETED
 
@@ -174,17 +175,44 @@ class JSONSummaryReporter:
                     for param in result.scenario.parameters
                 }
 
-            best_scenarios.append(
-                {
-                    "rank": rank,
-                    "scenario_id": result.scenario_id,
-                    "generation": result.generation_id,
-                    "fitness_score": result.fitness_result.fitness_score,
-                    "scenario_type": result.scenario.name,
-                    "parameters": scenario_params,
-                }
-            )
+            entry: Dict[str, Any] = {
+                "rank": rank,
+                "scenario_id": result.scenario_id,
+                "generation": result.generation_id,
+                "fitness_score": result.fitness_result.fitness_score,
+                "scenario_type": result.scenario.name,
+                "parameters": scenario_params,
+            }
+            if isinstance(result.scenario, CompositeScenario):
+                entry["composite"] = self._describe_composite(result.scenario)
+            best_scenarios.append(entry)
         return best_scenarios
+
+    def _describe_composite(self, scenario: CompositeScenario) -> Dict[str, Any]:
+        """Describe a composite's children and dependency, recursively.
+
+        A composite has no parameters of its own, so without this the
+        best_scenarios entry cannot say which scenarios ran or in what order.
+        """
+        return {
+            "dependency": scenario.dependency.name,
+            "scenario_a": self._describe_scenario(scenario.scenario_a),
+            "scenario_b": self._describe_scenario(scenario.scenario_b),
+        }
+
+    def _describe_scenario(self, scenario: BaseScenario) -> Dict[str, Any]:
+        """Describe a scenario by type and parameters, recursing into composites."""
+        if isinstance(scenario, CompositeScenario):
+            return {"type": scenario.name, **self._describe_composite(scenario)}
+        parameters = getattr(scenario, "parameters", None)
+        return {
+            "type": scenario.name,
+            "parameters": (
+                {param.get_name(): param.get_value() for param in parameters}
+                if parameters is not None
+                else {}
+            ),
+        }
 
     def _build_population_lineage(self) -> List[Dict[str, Any]]:
         """Build evolutionary lineage from completed population members."""

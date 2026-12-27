@@ -5,6 +5,7 @@ run_shell unit tests
 import os
 import signal
 import shlex
+import subprocess
 import sys
 import threading
 import time
@@ -134,3 +135,138 @@ class TestRunShell:
         mock_popen.assert_not_called()
         assert logs == ""
         assert returncode == -15
+
+
+class TestTerminateProcessGroup:
+    """_terminate_process_group handles already-exited processes on macOS."""
+
+    def test_permission_error_on_sigterm_reaps_and_returns(self, monkeypatch):
+        class FakeProcess:
+            pid = 424242
+
+            def __init__(self):
+                self.waited = False
+                self.wait_timeouts = []
+
+            def wait(self, timeout=None):
+                self.waited = True
+                self.wait_timeouts.append(timeout)
+                return 0
+
+            def poll(self):
+                return 0
+
+        process = FakeProcess()
+
+        def killpg(pid, sig):
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(utils_module.os, "killpg", killpg)
+        utils_module._terminate_process_group(process)
+        assert process.waited
+        assert process.wait_timeouts == [5]
+
+    def test_permission_error_while_polling_escalates_and_reaps(self, monkeypatch):
+        class FakeProcess:
+            pid = 424243
+
+            def __init__(self):
+                self.waited = False
+                self.wait_timeouts = []
+
+            def wait(self, timeout=None):
+                self.waited = True
+                self.wait_timeouts.append(timeout)
+                return 0
+
+            def poll(self):
+                return None
+
+        process = FakeProcess()
+        calls = []
+
+        def killpg(pid, sig):
+            calls.append(sig)
+            if sig == 0:
+                raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(utils_module.os, "killpg", killpg)
+        utils_module._terminate_process_group(process, grace_period=1)
+        assert calls == [signal.SIGTERM, 0, signal.SIGKILL]
+        assert process.waited
+        assert process.wait_timeouts == [1]
+
+    def test_permission_error_on_live_group_logs_and_bounds_wait(self, monkeypatch):
+        class FakeProcess:
+            pid = 424244
+
+            def __init__(self):
+                self.alive = True
+                self.waits = []
+                self.killed = False
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                if self.alive:
+                    raise subprocess.TimeoutExpired(["fake"], timeout)
+                return 0
+
+            def poll(self):
+                return None
+
+            def kill(self):
+                self.killed = True
+                self.alive = False
+
+        process = FakeProcess()
+        calls = []
+        warnings = []
+
+        def killpg(pid, sig):
+            calls.append(sig)
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(utils_module.os, "killpg", killpg)
+        monkeypatch.setattr(
+            utils_module.logger, "warning", lambda msg, *args: warnings.append(msg % args)
+        )
+        utils_module._terminate_process_group(process, grace_period=1)
+        assert calls == [signal.SIGTERM, 0, signal.SIGKILL]
+        assert process.waits == [1, 1]
+        assert process.killed
+        assert any("Permission denied sending SIGTERM" in msg for msg in warnings)
+        assert any("Permission denied sending SIGKILL" in msg for msg in warnings)
+        assert any("did not exit within" in msg for msg in warnings)
+
+    def test_permission_error_on_kill_is_logged_not_raised(self, monkeypatch):
+        class FakeProcess:
+            pid = 424245
+
+            def __init__(self):
+                self.waits = []
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                raise subprocess.TimeoutExpired(["fake"], timeout)
+
+            def poll(self):
+                return None
+
+            def kill(self):
+                raise PermissionError(1, "Operation not permitted")
+
+        process = FakeProcess()
+        warnings = []
+
+        def killpg(pid, sig):
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(utils_module.os, "killpg", killpg)
+        monkeypatch.setattr(
+            utils_module.logger,
+            "warning",
+            lambda msg, *args: warnings.append(msg % args),
+        )
+        utils_module._terminate_process_group(process, grace_period=1)
+        assert process.waits == [1]
+        assert any("Permission denied killing process" in msg for msg in warnings)

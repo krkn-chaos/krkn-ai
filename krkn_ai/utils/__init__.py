@@ -30,7 +30,15 @@ def _wait_for_process(process, timeout):
             process.pid,
             timeout,
         )
-        process.kill()
+        try:
+            process.kill()
+        except PermissionError as e:
+            logger.warning(
+                "Permission denied killing process %s: %s",
+                process.pid,
+                e,
+            )
+            return
         try:
             process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:

@@ -237,3 +237,36 @@ class TestTerminateProcessGroup:
         assert any("Permission denied sending SIGTERM" in msg for msg in warnings)
         assert any("Permission denied sending SIGKILL" in msg for msg in warnings)
         assert any("did not exit within" in msg for msg in warnings)
+
+    def test_permission_error_on_kill_is_logged_not_raised(self, monkeypatch):
+        class FakeProcess:
+            pid = 424245
+
+            def __init__(self):
+                self.waits = []
+
+            def wait(self, timeout=None):
+                self.waits.append(timeout)
+                raise subprocess.TimeoutExpired(["fake"], timeout)
+
+            def poll(self):
+                return None
+
+            def kill(self):
+                raise PermissionError(1, "Operation not permitted")
+
+        process = FakeProcess()
+        warnings = []
+
+        def killpg(pid, sig):
+            raise PermissionError(1, "Operation not permitted")
+
+        monkeypatch.setattr(utils_module.os, "killpg", killpg)
+        monkeypatch.setattr(
+            utils_module.logger,
+            "warning",
+            lambda msg, *args: warnings.append(msg % args),
+        )
+        utils_module._terminate_process_group(process, grace_period=1)
+        assert process.waits == [1]
+        assert any("Permission denied killing process" in msg for msg in warnings)

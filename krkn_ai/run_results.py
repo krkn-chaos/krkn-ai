@@ -361,6 +361,37 @@ def _elapsed_seconds(timestamp: Any, start_time: Any) -> float | None:
         return None
 
 
+def _composite_parameter_rows(composite: Any, prefix: str) -> list[dict[str, Any]]:
+    """Flatten a composite's children into parameter rows.
+
+    A composite has no parameters of its own, so the rows come from its two
+    children, each name qualified by the side it came from. A nested composite
+    recurses, so ``scenario_a.scenario_b.duration`` says exactly where the value
+    lives.
+    """
+    if not isinstance(composite, dict):
+        raise _bad_artifact()
+    rows: list[dict[str, Any]] = []
+    for child in ("scenario_a", "scenario_b"):
+        node = composite.get(child)
+        if not isinstance(node, dict):
+            raise _bad_artifact()
+        child_prefix = f"{prefix}.{child}" if prefix else child
+        if "scenario_a" in node or "scenario_b" in node:
+            rows.extend(_composite_parameter_rows(node, child_prefix))
+            continue
+        parameters = node.get("parameters", {})
+        if not isinstance(parameters, dict) or any(
+            not isinstance(name, str) for name in parameters
+        ):
+            raise _bad_artifact()
+        rows.extend(
+            {"name": f"{child_prefix}.{name}", "value": value}
+            for name, value in parameters.items()
+        )
+    return rows
+
+
 def _final_scenario_parameters(
     final_results: dict[str, Any] | None, scenario_key: str
 ) -> list[dict[str, Any]]:
@@ -379,6 +410,9 @@ def _final_scenario_parameters(
         ):
             raise _bad_artifact()
         if key == scenario_key:
+            composite = best.get("composite")
+            if composite is not None:
+                return _composite_parameter_rows(composite, "")
             return [
                 {"name": name, "value": value} for name, value in parameters.items()
             ]

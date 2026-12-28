@@ -380,7 +380,7 @@ def _composite_parameter_rows(composite: Any, prefix: str) -> list[dict[str, Any
         if "scenario_a" in node or "scenario_b" in node:
             rows.extend(_composite_parameter_rows(node, child_prefix))
             continue
-        parameters = node.get("parameters", {})
+        parameters = node.get("parameters")
         if not isinstance(parameters, dict) or any(
             not isinstance(name, str) for name in parameters
         ):
@@ -410,9 +410,8 @@ def _final_scenario_parameters(
         ):
             raise _bad_artifact()
         if key == scenario_key:
-            composite = best.get("composite")
-            if composite is not None:
-                return _composite_parameter_rows(composite, "")
+            if "composite" in best:
+                return _composite_parameter_rows(best["composite"], "")
             return [
                 {"name": name, "value": value} for name, value in parameters.items()
             ]

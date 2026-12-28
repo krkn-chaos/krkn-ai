@@ -92,3 +92,19 @@ def test_malformed_composite_is_rejected(composite):
 
     with pytest.raises(Exception):
         _final_scenario_parameters(_final_results(entry), "0:2")
+
+
+def test_null_composite_is_rejected():
+    entry = _composite_entry()
+    entry["composite"] = None
+
+    with pytest.raises(Exception):
+        _final_scenario_parameters(_final_results(entry), "0:2")
+
+
+def test_leaf_child_without_parameters_is_rejected():
+    entry = _composite_entry()
+    del entry["composite"]["scenario_b"]["parameters"]
+
+    with pytest.raises(Exception):
+        _final_scenario_parameters(_final_results(entry), "0:2")

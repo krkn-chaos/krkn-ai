@@ -21,6 +21,8 @@ dependencies = [
   "seaborn",
   "plotly>=6.6.0",
   "streamlit>=1.68.0",
+  # pyarrow 26 requires NumPy 2, but krkn-lib pins numpy 1.26.4
+  "pyarrow<26",
   "kubernetes>=34.1.0,<36",
   "krkn-lib @ git+https://github.com/krkn-chaos/krkn-lib@3066412bd5263f92a6d220d1aa7a96d18835601f",
   "setuptools>=84.2.1",

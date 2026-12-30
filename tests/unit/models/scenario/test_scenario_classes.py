@@ -22,6 +22,7 @@ from krkn_ai.models.scenario.scenario_storage_throttle import StorageThrottleSce
 from krkn_ai.models.scenario.scenario_service_disruption import (
     ServiceDisruptionScenario,
 )
+from krkn_ai.models.scenario.scenario_kubevirt import KubevirtDisruptionScenario
 from krkn_ai.models.cluster_components import (
     ClusterComponents,
     Namespace,
@@ -31,6 +32,7 @@ from krkn_ai.models.cluster_components import (
     Service,
     ServicePort,
     PVC,
+    VMI,
 )
 from krkn_ai.models.custom_errors import ScenarioParameterInitError
 from krkn_ai.chaos_engines.commands import build_scenario_commands
@@ -831,6 +833,131 @@ class TestServiceDisruptionScenario:
             ScenarioParameterInitError, match="No namespaces with services"
         ):
             ServiceDisruptionScenario(cluster_components=cluster)
+
+
+class TestKubevirtDisruptionScenario:
+    """Test KubevirtDisruptionScenario class."""
+
+    def test_kubevirt_scenario_initialization_with_valid_vmis(self):
+        vmi = VMI(name="vm-web-1")
+        namespace = Namespace(name="vm-ns", vmis=[vmi])
+        cluster = ClusterComponents(namespaces=[namespace], nodes=[])
+
+        scenario = KubevirtDisruptionScenario(cluster_components=cluster)
+
+        assert scenario.name == "kubevirt-outage"
+        assert scenario.krknctl_name == "kubevirt-outage"
+        assert scenario.namespace.value == "vm-ns"
+        assert scenario.vm_name.value == "vm-web-1"
+        assert scenario.kill_count.value == 1
+        assert scenario.timeout.value == 60
+        assert [p.get_name(return_krknhub_name=False) for p in scenario.parameters] == [
+            "timeout",
+            "vm-name",
+            "namespace",
+            "kill-count",
+        ]
+        assert [p.get_name(return_krknhub_name=True) for p in scenario.parameters] == [
+            "TIMEOUT",
+            "VM_NAME",
+            "NAMESPACE",
+            "KILL_COUNT",
+        ]
+
+    def test_kubevirt_scenario_skips_namespaces_without_vmis(self, monkeypatch):
+        monkeypatch.setattr(
+            "krkn_ai.models.scenario.scenario_kubevirt.rng", RNG(seed=0)
+        )
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(name="empty-ns"),
+                Namespace(name="vm-ns", vmis=[VMI(name="vm-1"), VMI(name="vm-2")]),
+            ],
+            nodes=[],
+        )
+
+        scenario = KubevirtDisruptionScenario(cluster_components=cluster)
+        seen_vms = {scenario.vm_name.value}
+        for _ in range(20):
+            scenario.mutate()
+            assert scenario.namespace.value == "vm-ns"
+            assert scenario.kill_count.value == 1
+            seen_vms.add(scenario.vm_name.value)
+
+        assert seen_vms == {"vm-1", "vm-2"}
+
+    def test_kubevirt_scenario_raises_error_when_no_namespaces(self):
+        cluster = ClusterComponents(namespaces=[], nodes=[])
+
+        with pytest.raises(ScenarioParameterInitError, match="No namespaces found"):
+            KubevirtDisruptionScenario(cluster_components=cluster)
+
+    def test_kubevirt_scenario_raises_error_when_no_vmis(self):
+        cluster = ClusterComponents(namespaces=[Namespace(name="empty-ns")], nodes=[])
+
+        with pytest.raises(ScenarioParameterInitError, match="No VMS found"):
+            KubevirtDisruptionScenario(cluster_components=cluster)
+
+    def test_kubevirt_inputs_filtered_by_active_components(self):
+        cluster = ClusterComponents(
+            namespaces=[
+                Namespace(
+                    name="vm-ns",
+                    vmis=[VMI(name="vm-active"), VMI(name="vm-off", disabled=True)],
+                )
+            ],
+            nodes=[],
+        )
+
+        scenario = KubevirtDisruptionScenario(
+            cluster_components=cluster.get_active_components()
+        )
+        assert scenario.vm_name.value == "vm-active"
+
+        all_disabled = ClusterComponents(
+            namespaces=[
+                Namespace(name="vm-ns", vmis=[VMI(name="vm-off", disabled=True)])
+            ],
+            nodes=[],
+        )
+        with pytest.raises(ScenarioParameterInitError, match="No VMS found"):
+            KubevirtDisruptionScenario(
+                cluster_components=all_disabled.get_active_components()
+            )
+
+    def test_kubevirt_scenario_cli_and_hub_commands(self):
+        cluster = ClusterComponents(
+            namespaces=[Namespace(name="vm-ns", vmis=[VMI(name="vm-1")])],
+            nodes=[],
+        )
+        scenario = KubevirtDisruptionScenario(cluster_components=cluster)
+        config = ConfigFile(
+            kubeconfig_file_path="/tmp/kubeconfig",
+            fitness_function=FitnessFunction(query="dummy"),
+            cluster_components=cluster,
+        )
+
+        cli_cmd, _ = build_scenario_commands(
+            scenario, config, KrknRunnerType.CLI_RUNNER
+        )
+        cli_tokens = shlex.split(cli_cmd)
+        assert cli_tokens[cli_tokens.index("--vm-name") + 1] == "vm-1"
+        assert cli_tokens[cli_tokens.index("--namespace") + 1] == "vm-ns"
+        assert cli_tokens[cli_tokens.index("--kill-count") + 1] == "1"
+        assert cli_tokens[cli_tokens.index("--timeout") + 1] == "60"
+
+        with patch(
+            "krkn_ai.chaos_engines.commands.os.path.realpath",
+            return_value="/tmp/kubeconfig",
+        ):
+            hub_cmd, _ = build_scenario_commands(
+                scenario, config, KrknRunnerType.HUB_RUNNER
+            )
+        hub_tokens = shlex.split(hub_cmd)
+        assert "VM_NAME=vm-1" in hub_tokens
+        assert "NAMESPACE=vm-ns" in hub_tokens
+        assert "KILL_COUNT=1" in hub_tokens
+        assert "TIMEOUT=60" in hub_tokens
 
 
 class TestWorkloadImageSerialization:

@@ -148,6 +148,31 @@ class TestHealthCheckWatcherResults:
             assert result.success is True
             assert result.status_code == 200
 
+    @patch("krkn_ai.chaos_engines.health_check_watcher.requests.get")
+    def test_get_results_keeps_failure_when_thread_id_is_reused(self, mock_get):
+        """Test a later check cannot overwrite the failure that stopped the watcher"""
+        mock_get.side_effect = ConnectionError("connection refused")
+        first_app = HealthCheckApplicationConfig(
+            name="first-app", url="http://localhost:8080/health"
+        )
+        second_app = HealthCheckApplicationConfig(
+            name="second-app", url="http://localhost:8081/health"
+        )
+        watcher = HealthCheckWatcher(
+            HealthCheckConfig(
+                applications=[first_app, second_app], stop_watcher_on_failure=True
+            )
+        )
+
+        # Both checks run on this thread, so they share one thread ID, as happens
+        # when the OS reuses the ID of a worker that has already exited.
+        watcher.run_health_check(first_app)
+        watcher.run_health_check(second_app)
+
+        results = watcher.get_results()
+        assert [r.success for r in results[str(first_app.url)]] == [False]
+        assert watcher.summarize_success_rate(results) == 1.0
+
     def test_get_results_returns_snapshot_copy(self):
         """Test get_results does not expose live worker result lists"""
         watcher = HealthCheckWatcher(HealthCheckConfig(applications=[]))
@@ -165,15 +190,14 @@ class TestHealthCheckWatcherResults:
         )
 
         with watcher._results_lock:
-            watcher._thread_results[1] = (
-                "http://localhost:8080/health",
-                [first_result],
+            watcher._thread_results.append(
+                ("http://localhost:8080/health", [first_result])
             )
 
         results = watcher.get_results()
 
         with watcher._results_lock:
-            watcher._thread_results[1][1].append(late_result)
+            watcher._thread_results[0][1].append(late_result)
 
         assert results["http://localhost:8080/health"] == [first_result]
 

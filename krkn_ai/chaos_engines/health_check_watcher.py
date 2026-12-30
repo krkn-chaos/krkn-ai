@@ -39,7 +39,7 @@ class HealthCheckWatcher:
         self._stop_event = threading.Event()
         self._threads: List[threading.Thread] = []
         self._results_lock = threading.Lock()
-        self._thread_results: Dict[int, Tuple[str, List[HealthCheckResult]]] = {}
+        self._thread_results: List[Tuple[str, List[HealthCheckResult]]] = []
 
     def run(self):
         # Start a thread for each health check
@@ -61,13 +61,11 @@ class HealthCheckWatcher:
         return {k: preprocess_param_string(v, self._params) for k, v in merged.items()}
 
     def run_health_check(self, health_check: HealthCheckApplicationConfig):
-        # Each thread gets its own private results list
-        thread_id = threading.current_thread().ident
-        if thread_id is None:
-            return  # Skip if thread ID is None (should not happen in normal operation)
+        # Each check gets its own results list. Do not key these by thread ID: the
+        # OS can reuse the ID of a finished thread, which would drop its results.
         thread_results: List[HealthCheckResult] = []
         with self._results_lock:
-            self._thread_results[thread_id] = (str(health_check.url), thread_results)
+            self._thread_results.append((str(health_check.url), thread_results))
 
         resolved_headers = self._resolve_headers(health_check)
 
@@ -128,7 +126,7 @@ class HealthCheckWatcher:
         with self._results_lock:
             snapshots = [
                 (url, list(thread_results))
-                for url, thread_results in self._thread_results.values()
+                for url, thread_results in self._thread_results
             ]
 
         for url, thread_results in snapshots:

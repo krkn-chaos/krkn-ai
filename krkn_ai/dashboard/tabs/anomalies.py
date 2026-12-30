@@ -449,11 +449,17 @@ def detect_service_failure_spikes(
 
 
 def detect_krkn_failure_score_anomalies(df: pd.DataFrame) -> pd.DataFrame:
-    """Flag scenarios with krkn_failure_score > 0 or as IQR outlier."""
+    """Flag scenarios with krkn_failure_score > 0.
+
+    A positive score means krkn reported lower resiliency or unrecovered
+    targets. A negative score (-1) means the krkn run itself failed. Those rows
+    are shown in the Failed Scenarios tab, so they are left out here.
+    """
     if df is None or df.empty or "krkn_failure_score" not in df.columns:
         return pd.DataFrame()
     working = df[df["scenario_id"].astype(str) != "baseline"].copy()
     working = working[working["krkn_failure_score"].notna()]
+    working = working[working["krkn_failure_score"] >= 0]
     nonzero = working[working["krkn_failure_score"] > 0]
     if nonzero.empty:
         return pd.DataFrame()
@@ -464,7 +470,10 @@ def detect_krkn_failure_score_anomalies(df: pd.DataFrame) -> pd.DataFrame:
     for _, row in nonzero.iterrows():
         kf = float(row["krkn_failure_score"])
         z = _zscore(kf, mean_k, std_k)
-        reasons = [f"krkn_failure_score = {kf:.3f} (non-zero → krkn engine error)"]
+        reasons = [
+            f"krkn_failure_score = {kf:.3f} "
+            "(krkn reported lower resiliency or unrecovered targets)"
+        ]
         if kf > upper:
             reasons.append(f"Above IQR upper fence {upper:.3f}")
         anomalies.append(

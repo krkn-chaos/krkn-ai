@@ -211,7 +211,7 @@ The **Anomalies** tab runs automated anomaly detection across all experiment dat
 | **HC Failure Surge** | `Health Check Failure Surge` | `health_check_failure_score` breaches the IQR upper fence or deviates ≥ 30% from baseline. |
 | **Fitness Regression** | `Fitness Regression` | Best fitness drops from one generation to the next (> 20% drop → High, > 10% → Medium). |
 | **Service Failure Spike** | `Service Failure Rate Spike` | Per-service failure rate is a Z-score outlier or deviates ≥ 30% from baseline. |
-| **Krkn Failure Score** | `Krkn Failure Score Spike` | `krkn_failure_score > 0` (non-zero = krkn engine error). Above IQR upper fence → High. |
+| **Krkn Failure Score** | `Krkn Failure Score Spike` | `krkn_failure_score > 0` (krkn reported lower resiliency or unrecovered targets). Above IQR upper fence → High. Rows with `-1` (krkn engine failure) are left out and shown in the Failed Scenarios tab. |
 | **HC Response Time** | `Health Check Response Time (Latency) Anomaly` | `health_check_response_time_score` exceeds the IQR upper fence and/or Z-score threshold. |
 | **Service RT Spike** | `Service Response Time (Latency) Spike` | Per-service mean response time is a Z-score outlier or deviates ≥ 30% from baseline. |
 

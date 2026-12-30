@@ -898,7 +898,7 @@ class TestKubevirtDisruptionScenario:
         with pytest.raises(ScenarioParameterInitError, match="No VMS found"):
             KubevirtDisruptionScenario(cluster_components=cluster)
 
-    def test_kubevirt_scenario_respects_disabled_vmis(self):
+    def test_kubevirt_inputs_filtered_by_active_components(self):
         cluster = ClusterComponents(
             namespaces=[
                 Namespace(

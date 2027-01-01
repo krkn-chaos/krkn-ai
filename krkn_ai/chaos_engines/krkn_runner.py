@@ -210,7 +210,10 @@ class KrknRunner:
             else:
                 if isinstance(scenario, CompositeScenario):
                     command = build_graph_command(
-                        scenario, self.config.kubeconfig_file_path, self.output_dir
+                        scenario,
+                        self.config.kubeconfig_file_path,
+                        self.output_dir,
+                        wait_duration=self.config.wait_duration,
                     )
                     execution_command = command
                 elif isinstance(scenario, Scenario):
@@ -378,5 +381,8 @@ class KrknRunner:
 
     def graph_command(self, scenario: CompositeScenario) -> str:
         return build_graph_command(
-            scenario, self.config.kubeconfig_file_path, self.output_dir
+            scenario,
+            self.config.kubeconfig_file_path,
+            self.output_dir,
+            wait_duration=self.config.wait_duration,
         )

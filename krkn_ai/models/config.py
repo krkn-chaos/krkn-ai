@@ -344,6 +344,17 @@ class StoppingCriteria(BaseModel):
             )
         return value
 
+    @field_validator("fitness_threshold", mode="after")
+    @classmethod
+    def validate_fitness_threshold(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and (
+            not math.isfinite(value) or value < 0 or value > 100
+        ):
+            raise ValueError(
+                "fitness_threshold must be a finite number between 0 and 100."
+            )
+        return value
+
     @field_validator("generation_saturation", "exploration_saturation", mode="after")
     @classmethod
     def validate_positive_int(cls, value: Optional[int], info) -> Optional[int]:

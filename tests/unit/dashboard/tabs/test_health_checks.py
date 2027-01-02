@@ -9,6 +9,34 @@ from krkn_ai.dashboard.tabs.health_checks import (
 )
 
 
+def test_render_health_checks_no_data_after_service_filter():
+    from streamlit.testing.v1 import AppTest
+
+    script = """
+import pandas as pd
+from krkn_ai.dashboard.tabs.health_checks import render_health_checks
+
+df = pd.DataFrame(
+    {
+        "scenario_id": [1],
+        "component_name": ["service-a"],
+        "average_response_time": [0.1],
+        "max_response_time": [0.2],
+        "min_response_time": [0.05],
+        "success_count": [1],
+        "failure_count": [0],
+    }
+)
+render_health_checks(df, global_services=["service-b"])
+"""
+    at = AppTest.from_string(script).run()
+    assert not at.exception
+    assert any(
+        "No health check data matches the selected filters." in w.value
+        for w in at.warning
+    )
+
+
 def test_create_health_checks_heatmap_plot_empty():
     assert create_health_checks_heatmap_plot(None) is None
     assert create_health_checks_heatmap_plot(pd.DataFrame()) is None

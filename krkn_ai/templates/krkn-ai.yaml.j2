@@ -69,15 +69,15 @@ genetic:
     # Stop if no new unique scenarios are discovered for N consecutive generations
     exploration_saturation: {{ genetic.exploration_saturation }}
 
-    # Stop when best fitness score reaches or exceeds this value
-    # fitness_threshold: 0.95
+    # Stop when best fitness score (0-100) reaches or exceeds this value
+    # fitness_threshold: 80
 
     # Minimum improvement threshold for generation saturation (default: 0.0001)
     # saturation_threshold: 0.0001
 {%- else %}
   # stopping_criteria:
-  #   # Stop when best fitness score reaches or exceeds this value
-  #   fitness_threshold: 0.95
+  #   # Stop when best fitness score (0-100) reaches or exceeds this value
+  #   fitness_threshold: 80
   #
   #   # Stop if best fitness doesn't improve for N consecutive generations
   #   generation_saturation: 10

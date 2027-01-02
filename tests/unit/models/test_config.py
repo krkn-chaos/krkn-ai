@@ -334,9 +334,21 @@ class TestStoppingCriteria:
 
     def test_stopping_criteria_with_all_fields(self):
         """Test StoppingCriteria with all fields set"""
-        criteria = StoppingCriteria(fitness_threshold=200.0, generation_saturation=10)
-        assert criteria.fitness_threshold == 200.0
+        criteria = StoppingCriteria(fitness_threshold=95.0, generation_saturation=10)
+        assert criteria.fitness_threshold == 95.0
         assert criteria.generation_saturation == 10
+
+    @pytest.mark.parametrize("bad", [float("nan"), float("inf"), -1.0, 101.0, 200.0])
+    def test_fitness_threshold_rejects_out_of_range(self, bad):
+        with pytest.raises(
+            ValidationError,
+            match="fitness_threshold must be a finite number between 0 and 100",
+        ):
+            StoppingCriteria(fitness_threshold=bad)
+
+    def test_fitness_threshold_accepts_bounds(self):
+        assert StoppingCriteria(fitness_threshold=0.0).fitness_threshold == 0.0
+        assert StoppingCriteria(fitness_threshold=100.0).fitness_threshold == 100.0
 
     @pytest.mark.parametrize("bad", [float("nan"), float("inf"), float("-inf"), -0.001])
     def test_saturation_threshold_rejects_non_finite_or_negative(self, bad):
@@ -359,11 +371,11 @@ class TestStoppingCriteria:
             cluster_components=cluster,
             genetic=GeneticAlgorithmConfig(
                 stopping_criteria=StoppingCriteria(
-                    fitness_threshold=150.0, generation_saturation=3
+                    fitness_threshold=90.0, generation_saturation=3
                 ),
             ),
         )
-        assert config.genetic.stopping_criteria.fitness_threshold == 150.0
+        assert config.genetic.stopping_criteria.fitness_threshold == 90.0
         assert config.genetic.stopping_criteria.generation_saturation == 3
 
     def test_config_file_stopping_criteria_default(self):

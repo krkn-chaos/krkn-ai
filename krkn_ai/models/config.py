@@ -315,7 +315,7 @@ class StoppingCriteria(BaseModel):
     Multiple criteria can be set simultaneously - the algorithm stops when ANY criterion is met.
 
     Attributes:
-        fitness_threshold: Stop when best fitness score reaches or exceeds this value.
+        fitness_threshold: Stop when best fitness score (0-100) reaches or exceeds this value.
             Set to None to disable this criterion.
         generation_saturation: Stop if the best fitness score does not improve for this
             many consecutive generations. Set to None to disable this criterion.
@@ -341,6 +341,17 @@ class StoppingCriteria(BaseModel):
         if not math.isfinite(value) or value < 0:
             raise ValueError(
                 "saturation_threshold must be a finite non-negative number."
+            )
+        return value
+
+    @field_validator("fitness_threshold", mode="after")
+    @classmethod
+    def validate_fitness_threshold(cls, value: Optional[float]) -> Optional[float]:
+        if value is not None and (
+            not math.isfinite(value) or value < 0 or value > 100
+        ):
+            raise ValueError(
+                "fitness_threshold must be a finite number between 0 and 100."
             )
         return value
 

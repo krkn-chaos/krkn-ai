@@ -315,7 +315,7 @@ class StoppingCriteria(BaseModel):
     Multiple criteria can be set simultaneously - the algorithm stops when ANY criterion is met.
 
     Attributes:
-        fitness_threshold: Stop when best fitness score reaches or exceeds this value.
+        fitness_threshold: Stop when best fitness score (0-100) reaches or exceeds this value.
             Set to None to disable this criterion.
         generation_saturation: Stop if the best fitness score does not improve for this
             many consecutive generations. Set to None to disable this criterion.

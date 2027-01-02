@@ -192,6 +192,10 @@ def render_health_checks(df, global_services=None):
     if global_services:
         df = df[df["component_name"].isin(global_services)]
 
+    if df.empty:
+        st.warning("No health check data matches the selected filters.")
+        return
+
     st.subheader("Latency Interactive Heatmap")
     metric_col = st.selectbox(
         "Select Metric:",
